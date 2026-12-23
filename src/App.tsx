@@ -3,6 +3,7 @@ import { TabType, UserGameState, TaskItem } from './types';
 import { 
   initializeUserOnline, 
   saveUserOnline, 
+  subscribeToUserReferrals,
   DEFAULT_USER_STATE,
   isAdminUser 
 } from './services/userService';
@@ -102,6 +103,35 @@ export default function App() {
       if (syncTimeoutRef.current) clearTimeout(syncTimeoutRef.current);
     };
   }, []);
+
+  // 1b. Live referral listener (syncs new friend bonuses instantly without losing them on tap saves)
+  useEffect(() => {
+    if (isInitializing || !gameState.userId) return;
+    const unsubscribe = subscribeToUserReferrals(gameState.userId, ({ referralCount, friendsCount }) => {
+      setGameState((prev) => {
+        if (referralCount > prev.referralCount) {
+          const added = referralCount - prev.referralCount;
+          const bonus = added * 10000;
+          return {
+            ...prev,
+            referralCount,
+            friendsCount: Math.max(prev.friendsCount, friendsCount, referralCount),
+            coins: prev.coins + bonus,
+            totalEarnedCoins: prev.totalEarnedCoins + bonus,
+          };
+        }
+        if (friendsCount !== prev.friendsCount || referralCount !== prev.referralCount) {
+          return {
+            ...prev,
+            referralCount,
+            friendsCount,
+          };
+        }
+        return prev;
+      });
+    });
+    return unsubscribe;
+  }, [isInitializing, gameState.userId]);
 
   // 2. Real-time Energy Regeneration Loop (1 sec interval local, 15 sec periodic online sync)
   useEffect(() => {

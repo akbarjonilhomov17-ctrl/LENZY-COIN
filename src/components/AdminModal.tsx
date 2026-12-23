@@ -291,7 +291,7 @@ export const AdminModal: React.FC<AdminModalProps> = ({
     }
   };
 
-  // Strictly visible ONLY to verified admin users (lenzy_dev and lenzy_admin)
+  // Strictly visible ONLY to verified admin users (@lenzy_dev and @Real_lenzy)
   if (!isOpen || !isAdminUser(currentUserState.username)) return null;
 
   const filteredUsers = users.filter(u => {

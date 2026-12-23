@@ -130,30 +130,36 @@ export const TasksView: React.FC<TasksViewProps> = ({
       try {
         const result = await checkTelegramMembership(task.targetChatId, gameState.telegramId);
 
-        if (result.isMember) {
-          // Automatic success!
+        if (result.isMember && result.verified) {
+          // Real server-verified subscription success!
           setTimeout(() => {
             onUpdateTask(task.id, { isCompleted: true });
             setCheckingTaskId(null);
             setFeedbackMessage({ id: task.id, text: "✅ Obuna tasdiqlandi! Mukofotni oling.", isError: false });
             soundEffects.playCritTap(gameState.soundEnabled);
             triggerHaptic(gameState.vibrationEnabled, 25);
-          }, 1500);
+          }, 800);
         } else {
-          // Not subscribed yet
           setTimeout(() => {
             setCheckingTaskId(null);
-            setFeedbackMessage({ 
-              id: task.id, 
-              text: "⚠️ Siz hali a'zo bo'lmadingiz! Iltimos, kanal/chatga a'zo bo'ling va qayta bosing.", 
-              isError: true 
+            setFeedbackMessage({
+              id: task.id,
+              text: result.message || "⚠️ Siz hali a'zo bo'lmadingiz! Iltimos, kanal/chatga a'zo bo'ling va qayta bosing.",
+              isError: true,
             });
             triggerHaptic(gameState.vibrationEnabled, 15);
-          }, 1500);
+          }, 800);
         }
         return;
       } catch (err) {
         console.warn('Membership check fallback:', err);
+        setCheckingTaskId(null);
+        setFeedbackMessage({
+          id: task.id,
+          text: "⚠️ Obunani tekshirishda xatolik yuz berdi. Qayta urinib ko'ring.",
+          isError: true,
+        });
+        return;
       }
     }
 

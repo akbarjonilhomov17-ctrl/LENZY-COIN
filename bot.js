@@ -1,582 +1,537 @@
 /**
  * ==============================================================================
- * 🎮 LENZY COIN - NODE.JS TELEGRAM BOT SERVER
- * Bot: @lenzycoin_bot
+ * 🎮 LENZY COIN - 24/7 STANDALONE TELEGRAM BOT (Node.js ESM, Zero Extra Deps)
+ * Adminlar: @lenzy_dev | @Real_lenzy
+ * Kanal: @lenzy_coin | Chat: @lenzy_coin_chat
  * ==============================================================================
- * O'rnatish: npm install node-telegram-bot-api dotenv
- * Ishga tushirish: node bot.js
+ * Ishga tushirish:
+ *   BOT_TOKEN="..." GAME_URL="https://..." node bot.js
+ * yoki:
+ *   npm run bot  (.env faylidan o'qiydi)
  * ==============================================================================
  */
 
-const TelegramBot = require('node-telegram-bot-api');
+import 'dotenv/config';
 
-// Load environment variables from .env if available
-try {
-  require('dotenv').config();
-} catch (e) {
-  // dotenv optional
-}
-
-// BOT TOKEN (Xavfsiz: faqat .env yoki tizim muhitidan olinadi):
-const BOT_TOKEN = process.env.BOT_TOKEN;
-
-if (!BOT_TOKEN || BOT_TOKEN.includes('SIZNING_BOT_TOKENINGIZ')) {
-  console.error("❌ XAVFSIZLIK XATOSI: BOT_TOKEN topilmadi!");
-  console.error("Xavfsizlik yuzasidan token kod ichida ochiq saqlanmaydi.");
-  console.error("Iltimos, loyihaning .env fayliga BOT_TOKEN=... ko'rinishida yozing yoki muhit o'zgaruvchisini o'rnating.");
+const BOT_TOKEN = (process.env.BOT_TOKEN || '').trim();
+if (!BOT_TOKEN) {
+  console.error('❌ BOT_TOKEN topilmadi! Tokenni environment o\'zgaruvchisiga (BOT_TOKEN=...) qo\'ying.');
   process.exit(1);
 }
 
-// O'YIN HAVOLASI (Vercel yoki Cloud Run Web App manzili):
-const GAME_URL = process.env.GAME_URL || process.env.APP_URL || 'https://lenzycoin.vercel.app';
+const GAME_URL = (
+  process.env.GAME_URL ||
+  process.env.APP_URL ||
+  'https://lenzycoin.vercel.app'
+).replace(/\/+$/, '');
+const CHANNEL_USERNAME = (process.env.CHANNEL_USERNAME || '@lenzy_coin').trim();
+const COMMUNITY_USERNAME = (process.env.COMMUNITY_USERNAME || '@lenzy_coin_chat').trim();
+const BANNER_URL =
+  'https://images.unsplash.com/photo-1621416894569-0f39ed31d247?w=800&auto=format&fit=crop&q=80';
 
-// BANNER RASMI:
-const BANNER_URL = 'https://images.unsplash.com/photo-1621416894569-0f39ed31d247?w=800&auto=format&fit=crop&q=80';
+// Rasmiy Bot Adminlari
+const BOT_ADMINS = ['lenzy_dev', 'Real_lenzy'];
+const BOT_ADMINS_LOWER = BOT_ADMINS.map((u) => u.toLowerCase());
 
-// Telegram Bot instance yaratish
-const bot = new TelegramBot(BOT_TOKEN, { 
-  polling: {
-    interval: 300,
-    autoStart: true,
-    params: {
-      timeout: 10
-    }
-  }
-});
+const startedAt = Date.now();
+let cachedBotUsername = 'lenzycoin_bot';
+let updateOffset = 0;
+let running = true;
+let activeAbort = null;
+const notifiedStarts = new Set();
 
-// Xavfsiz xatolik ushlagich (polling conflict yoki tarmoq xatolari serverni to'xtatib qo'ymasligi uchun)
-bot.on('polling_error', (error) => {
-  if (error && error.code !== 'EFATAL') {
-    console.warn('⚠️ Polling ogohlantirish:', error.message || error);
-  }
-});
-
-// HTML matnlar uchun maxsus belgilarni xavfsiz qilish
 function escapeHtml(text) {
-  if (!text) return '';
+  if (text === null || text === undefined) return '';
   return String(text)
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
 }
 
-// Bot username kesh
-let cachedBotUsername = 'lenzycoin_bot';
-bot.getMe().then((info) => {
-  if (info && info.username) {
-    cachedBotUsername = info.username;
-    console.log(`🤖 Bot muvaffaqiyatli ulandi: @${cachedBotUsername} (${info.first_name})`);
+function sanitizeError(err) {
+  const raw = err instanceof Error ? err.message : String(err);
+  return BOT_TOKEN && raw.includes(BOT_TOKEN) ? raw.replaceAll(BOT_TOKEN, '[REDACTED]') : raw;
+}
+
+function isBotAdmin(username) {
+  if (!username) return false;
+  return BOT_ADMINS_LOWER.includes(String(username).replace(/^@/, '').toLowerCase().trim());
+}
+
+function formatUptime() {
+  const total = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
+  const d = Math.floor(total / 86400);
+  const h = Math.floor((total % 86400) / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  if (d > 0) return `${d}k ${h}s ${m}d`;
+  if (h > 0) return `${h}s ${m}d ${s}s`;
+  return `${m}d ${s}s`;
+}
+
+function buildShareUrl(link, text) {
+  return `https://t.me/share/url?url=${encodeURIComponent(link)}&text=${encodeURIComponent(text)}`;
+}
+
+function buildGameUrl(ref) {
+  return ref ? `${GAME_URL}?ref=${encodeURIComponent(ref)}` : GAME_URL;
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function tgCall(method, payload = {}, timeoutMs = 15000, externalSignal) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const onAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      clearTimeout(timer);
+      return { ok: false, description: 'Aborted' };
+    }
+    externalSignal.addEventListener('abort', onAbort, { once: true });
   }
-}).catch((err) => {
-  console.warn('getMe ogohlantirish:', err.message);
-});
 
-// Pastki doimiy menyu tugmasini (Menu Button) ulash
-bot.setChatMenuButton({
-  menu_button: {
-    type: 'web_app',
-    text: "🎮 Lenzy Coin O'ynash",
-    web_app: { url: GAME_URL }
+  try {
+    const res = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/${method}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+    return await res.json();
+  } catch (err) {
+    return { ok: false, description: sanitizeError(err) };
+  } finally {
+    clearTimeout(timer);
+    if (externalSignal) externalSignal.removeEventListener('abort', onAbort);
   }
-}).catch((err) => console.warn('Menu Button sozlash:', err.message));
+}
 
-// Botning rasmiy buyruqlar ro'yxatini (Commands Menu) o'rnatish
-bot.setMyCommands([
-  { command: 'start', description: "🚀 O'yinni boshlash (Play Lenzy Coin)" },
-  { command: 'play', description: "🎮 O'yinni ochish (Web App)" },
-  { command: 'check', description: "✅ Kanal va chat obunasini tekshirish" },
-  { command: 'channel', description: "📢 Rasmiy kanal (@lenzy_coin)" },
-  { command: 'community', description: "💬 O'yinchilar guruhi (@lenzy_coin_chat)" },
-  { command: 'ref', description: "👥 Do'stlarni taklif qilish va bonuslar" },
-  { command: 'bonus', description: "🎁 Kundalik bonuslar va airdrop" },
-  { command: 'help', description: "ℹ️ O'yin haqida qo'llanma" }
-]).catch((err) => console.warn('Bot buyruqlari sozlash:', err.message));
+async function sendHtml(chatId, text, replyMarkup) {
+  await tgCall('sendMessage', {
+    chat_id: chatId,
+    text,
+    parse_mode: 'HTML',
+    disable_web_page_preview: true,
+    ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
+  });
+}
 
-// ==============================================================================
-// 1. /start BUYRUG'I
-// ==============================================================================
-bot.onText(/^\/start(?:@\w+)?(?:\s+(.+))?$/i, async (msg, match) => {
+async function sendBanner(chatId, caption, replyMarkup) {
+  const res = await tgCall(
+    'sendPhoto',
+    {
+      chat_id: chatId,
+      photo: BANNER_URL,
+      caption,
+      parse_mode: 'HTML',
+      reply_markup: replyMarkup,
+    },
+    12000
+  );
+  if (!res.ok) {
+    await sendHtml(chatId, caption, replyMarkup);
+  }
+}
+
+async function isMember(chatUsername, userId) {
+  const res = await tgCall('getChatMember', {
+    chat_id: chatUsername,
+    user_id: Number(userId),
+  });
+  if (!res.ok || !res.result) return false;
+  return ['creator', 'administrator', 'member', 'restricted'].includes(res.result.status);
+}
+
+function subCheckMarkup(userId, chOk, grOk) {
+  const buttons = [];
+  if (!chOk) {
+    buttons.push([
+      {
+        text: `📢 Kanalga a'zo bo'lish (${CHANNEL_USERNAME})`,
+        url: `https://t.me/${CHANNEL_USERNAME.replace(/^@/, '')}`,
+      },
+    ]);
+  }
+  if (!grOk) {
+    buttons.push([
+      {
+        text: `💬 Guruhga qo'shilish (${COMMUNITY_USERNAME})`,
+        url: `https://t.me/${COMMUNITY_USERNAME.replace(/^@/, '')}`,
+      },
+    ]);
+  }
+  buttons.push([
+    { text: '🔄 Qayta tekshirish', callback_data: 'check_subs' },
+    { text: "🎮 O'yinga kirish", web_app: { url: buildGameUrl(`tg_${userId}`) } },
+  ]);
+  return { inline_keyboard: buttons };
+}
+
+function subCheckText(chOk, grOk) {
+  let text = `🔍 <b>Obunalarni tekshirish natijasi:</b>\n\n`;
+  text += `📢 <b>Kanal (${CHANNEL_USERNAME}):</b> ${chOk ? "✅ A'zo bo'lgansiz (+25,000)" : "❌ A'zo emassiz"}\n`;
+  text += `💬 <b>Guruh (${COMMUNITY_USERNAME}):</b> ${grOk ? "✅ A'zo bo'lgansiz (+15,000)" : "❌ A'zo emassiz"}\n\n`;
+  text +=
+    chOk && grOk
+      ? `🎉 <b>Tabriklaymiz!</b> O'yinga kirib <b>+40,000 tanga</b> mukofotni oling!`
+      : `💡 <i>Bonuslarni olish uchun kanal va guruhga a'zo bo'ling, so'ng qayta tekshiring!</i>`;
+  return text;
+}
+
+async function handleMessage(msg) {
+  if (!msg?.chat || !msg?.from || typeof msg.text !== 'string') return;
   const chatId = msg.chat.id;
   const userId = msg.from.id;
-  const rawFirstName = msg.from.first_name || "Do'st";
-  const safeName = escapeHtml(rawFirstName);
-  const rawParam = match && match[1] ? match[1].trim() : null;
+  const safeName = escapeHtml(msg.from.first_name || "Do'st");
+  const username = msg.from.username || '';
+  const text = msg.text.trim();
+  const cmdMatch = text.match(/^\/([a-zA-Z0-9_]+)(?:@([a-zA-Z0-9_]+))?(?:\s+(.*))?$/s);
 
-  const botUsername = cachedBotUsername || 'lenzycoin_bot';
+  const myRefLink = `https://t.me/${cachedBotUsername}?start=ref_tg_${userId}`;
+  const shareUrl = buildShareUrl(
+    myRefLink,
+    `Lenzy Coin o'yiniga qo'shiling va +10,000 bonus tanga oling!`
+  );
 
-  // 1-HOLAT: Agar do'st taklif havolasi orqali kirgan bo'lsa (/start ref_12345 yoki /start 12345)
-  const cleanRef = rawParam ? rawParam.replace(/^ref_/, '').trim() : '';
-  if (cleanRef && cleanRef !== String(userId) && cleanRef !== 'tg_' + userId) {
-    const refCode = cleanRef;
-    const refGameUrl = `${GAME_URL}?ref=${encodeURIComponent(refCode)}`;
-    const myRefLink = `https://t.me/${botUsername}?start=ref_${userId}`;
-    const shareText = `🪙 Lenzy Coin o'yiniga qo'shiling va +10,000 tanga oling! 👇\n${myRefLink}`;
-
-    const welcomeRefText = 
-      `👋 <b>Assalomu alaykum, ${safeName}!</b>\n\n` +
-      `🎁 <b>Siz do'stingiz taklifi orqali keldingiz!</b>\n\n` +
-      `🪙 <b>Lenzy Coin</b> — Telegramdagi eng qiziqarli va daromadli Web3 kliker o'yini!\n\n` +
-      `⚡ <b>Siz uchun maxsus sovg'a:</b>\n` +
-      `Quyidagi <b>"O'yinni boshlash"</b> tugmasini bosib o'yinga kiring va <b>+10,000 tanga</b> start bonusiga ega bo'ling! Taklif qilgan do'stingizga ham <b>+10,000 tanga</b> beriladi.\n\n` +
-      `📢 <b>Rasmiy Kanal:</b> @lenzy_coin\n` +
-      `<i>(Eng so'nggi yangiliklar va airdrop e'lonlari kanalimizda)</i>\n\n` +
-      `👇 <b>O'yinni boshlash uchun bosing:</b>`;
-
-    const keyboard = {
-      inline_keyboard: [
-        [
-          {
-            text: "🎮 O'yinni boshlash (+10,000 tanga) 🎁",
-            web_app: { url: refGameUrl }
-          }
+  if (!cmdMatch) {
+    if (msg.chat.type === 'private') {
+      await sendHtml(chatId, `🪙 <b>Lenzy Coin</b> o'yiniga xush kelibsiz!\nPastdagi tugmalardan foydalaning:`, {
+        inline_keyboard: [
+          [{ text: "🎮 O'yinni boshlash (Play)", web_app: { url: buildGameUrl(`tg_${userId}`) } }],
+          [{ text: "📤 Do'stlarga yuborish", url: shareUrl }],
         ],
-        [
-          {
-            text: "📢 Rasmiy Kanal (@lenzy_coin)",
-            url: "https://t.me/lenzy_coin"
-          }
-        ],
-        [
-          {
-            text: "👥 Do'stlarni taklif qilish",
-            url: `https://t.me/share/url?url=${encodeURIComponent(myRefLink)}&text=${encodeURIComponent(shareText)}`
-          },
-          {
-            text: "💬 Hamjamiyat Chati",
-            url: "https://t.me/lenzy_coin_chat"
-          }
-        ]
-      ]
-    };
-
-    // Taklif qilgan do'stiga xabar berish (notification)
-    try {
-      const inviterId = refCode.replace(/^tg_/, '').trim();
-      if (/^\d+$/.test(inviterId) && inviterId !== String(userId)) {
-        bot.sendMessage(
-          inviterId,
-          `🎉 <b>Yangi do'st taklif qilindi!</b>\n\n` +
-          `👤 <b>${safeName}</b> sizning do'stlik taklif havolangiz orqali botga kirdi!\n` +
-          `🪙 U o'yinga kirib start tugmasini bosgach, balansingizga <b>+10,000 tanga</b> qo'shiladi!`,
-          { parse_mode: 'HTML' }
-        ).catch(() => {});
-      }
-    } catch (e) {
-      // Ignore notification error
-    }
-
-    try {
-      await bot.sendPhoto(chatId, BANNER_URL, {
-        caption: welcomeRefText,
-        parse_mode: 'HTML',
-        reply_markup: keyboard
       });
-    } catch (err) {
-      await bot.sendMessage(chatId, welcomeRefText, {
-        parse_mode: 'HTML',
-        reply_markup: keyboard
-      }).catch((e) => console.error('send message error:', e.message));
     }
     return;
   }
 
-  // 2-HOLAT: Oddiy /start bosilganda
-  const directGameUrl = `${GAME_URL}?ref=tg_${userId}`;
-  const myRefLink = `https://t.me/${botUsername}?start=ref_${userId}`;
-  const shareText = `🪙 Lenzy Coin o'yiniga qo'shiling va +10,000 tanga oling! 👇\n${myRefLink}`;
+  const command = cmdMatch[1].toLowerCase();
+  const mentionedBot = cmdMatch[2] ? cmdMatch[2].toLowerCase() : '';
+  const rawArg = (cmdMatch[3] || '').trim();
 
-  const welcomeText = 
-    `👋 <b>Assalomu alaykum, ${safeName}!</b>\n\n` +
-    `🪙 <b>Lenzy Coin</b> — Telegramdagi yangi avlod kripto-kliker va Web3 mini-o'yiniga xush kelibsiz!\n\n` +
-    `Bu yerda siz o'yin o'ynab, o'z virtual tangalaringizni ko'paytirishingiz va jamoangiz bilan yetakchilikka erishishingiz mumkin.\n\n` +
-    `⚡ <b>O'yinda sizni nimalar kutmoqda:</b>\n` +
-    `• 👆 <b>Tap qiling:</b> Ekranga bosib oltin tangalar to'plang\n` +
-    `• 🚀 <b>Boostlar:</b> Quvvat va maksimal energiyani oshiring\n` +
-    `• 🤖 <b>Avto-bot:</b> Siz oflayn bo'lganingizda ham passiv daromad oling\n` +
-    `• 🏆 <b>Ligalar:</b> Bronzadan tortib afsonaviy Lenzy Lord darajasigacha ko'tariling\n` +
-    `• 🎁 <b>Kunlik bonuslar:</b> Har kuni kirib qimmatbaho sovg'alarga ega bo'ling\n` +
-    `• 👥 <b>Do'stlar:</b> Har bir taklif uchun <b>+10,000 tanga</b> va 10% doimiy komissiya!\n\n` +
-    `📢 <b>Rasmiy Kanal:</b> @lenzy_coin\n` +
-    `<i>(Barcha yangiliklar, listing sanalari va sovg'alar kanalimizda e'lon qilinadi)</i>\n\n` +
-    `👇 <b>O'yinni boshlash uchun quyidagi tugmani bosing:</b>`;
+  if (mentionedBot && mentionedBot !== cachedBotUsername.toLowerCase()) return;
 
-  const keyboard = {
-    inline_keyboard: [
-      [
-        {
-          text: "🎮 O'yinni boshlash (Play) 🚀",
-          web_app: { url: directGameUrl }
-        }
-      ],
-      [
-        {
-          text: "📢 Rasmiy Kanal (@lenzy_coin)",
-          url: "https://t.me/lenzy_coin"
-        }
-      ],
-      [
-        {
-          text: "👥 Do'stlarni taklif qilish",
-          url: `https://t.me/share/url?url=${encodeURIComponent(myRefLink)}&text=${encodeURIComponent(shareText)}`
-        },
-        {
-          text: "💬 Hamjamiyat Chati",
-          url: "https://t.me/lenzy_coin_chat"
-        }
-      ]
-    ]
-  };
+  if (command === 'start') {
+    const cleanRef = rawArg.replace(/^ref_/, '').trim();
+    const isRef = cleanRef && cleanRef !== String(userId) && cleanRef !== `tg_${userId}`;
 
-  try {
-    await bot.sendPhoto(chatId, BANNER_URL, {
-      caption: welcomeText,
-      parse_mode: 'HTML',
-      reply_markup: keyboard
-    });
-  } catch {
-    await bot.sendMessage(chatId, welcomeText, {
-      parse_mode: 'HTML',
-      reply_markup: keyboard
-    }).catch((e) => console.error('send message error:', e.message));
+    if (isRef) {
+      const inviterId = cleanRef.replace(/^tg_/, '').trim();
+      if (/^\d{4,20}$/.test(inviterId) && inviterId !== String(userId)) {
+        const key = `${inviterId}:${userId}`;
+        if (!notifiedStarts.has(key)) {
+          if (notifiedStarts.size > 5000) notifiedStarts.clear();
+          notifiedStarts.add(key);
+          sendHtml(
+            inviterId,
+            `🎉 <b>Yangi do'st taklif havolangiz orqali kirdi!</b>\n\n` +
+              `👤 <b>${safeName}</b> botga qo'shildi.\n` +
+              `🪙 O'yinni boshlashi bilan balansingizga <b>+10,000 tanga</b> qo'shiladi!`
+          ).catch(() => {});
+        }
+      }
+
+      await sendBanner(
+        chatId,
+        `👋 <b>Assalomu alaykum, ${safeName}!</b>\n\n` +
+          `🎁 <b>Siz do'stingiz taklifi orqali keldingiz!</b>\n\n` +
+          `🪙 <b>Lenzy Coin</b> — Web3 kliker o'yini!\n` +
+          `⚡ Tugmani bosib kiring va <b>+10,000 tanga</b> bonus oling!\n\n` +
+          `📢 <b>Kanal:</b> ${CHANNEL_USERNAME}\n` +
+          `👑 <b>Adminlar:</b> @lenzy_dev | @Real_lenzy`,
+        {
+          inline_keyboard: [
+            [{ text: "🎮 O'yinni boshlash (+10,000 tanga) 🎁", web_app: { url: buildGameUrl(cleanRef) } }],
+            [{ text: "📤 Do'stlarga yuborish", url: shareUrl }],
+            [
+              { text: '📢 Kanal', url: `https://t.me/${CHANNEL_USERNAME.replace(/^@/, '')}` },
+              { text: '💬 Chat', url: `https://t.me/${COMMUNITY_USERNAME.replace(/^@/, '')}` },
+            ],
+          ],
+        }
+      );
+      return;
+    }
+
+    await sendBanner(
+      chatId,
+      `👋 <b>Assalomu alaykum, ${safeName}!</b>\n\n` +
+        `🪙 <b>Lenzy Coin</b> — yangi avlod Web3 kliker o'yiniga xush kelibsiz!\n\n` +
+        `• 👆 Tap qiling va tangalar to'plang\n` +
+        `• 🚀 Boostlar va avto-botni kuchaytiring\n` +
+        `• 👥 Har bir do'st uchun <b>+10,000 tanga</b> + 10% komissiya!\n\n` +
+        `📢 <b>Kanal:</b> ${CHANNEL_USERNAME}\n` +
+        `👑 <b>Adminlar:</b> @lenzy_dev | @Real_lenzy`,
+      {
+        inline_keyboard: [
+          [{ text: "🎮 O'yinni boshlash (Play) 🚀", web_app: { url: buildGameUrl(`tg_${userId}`) } }],
+          [{ text: "📤 Do'stlarga yuborish (+10,000)", url: shareUrl }],
+          [
+            { text: '📢 Kanal', url: `https://t.me/${CHANNEL_USERNAME.replace(/^@/, '')}` },
+            { text: '💬 Chat', url: `https://t.me/${COMMUNITY_USERNAME.replace(/^@/, '')}` },
+          ],
+        ],
+      }
+    );
+    return;
   }
-});
 
-// ==============================================================================
-// 2. /play BUYRUG'I - O'yinni to'g'ridan-to'g'ri boshlash
-// ==============================================================================
-bot.onText(/^\/play(?:@\w+)?$/i, async (msg) => {
-  const chatId = msg.chat.id;
-  const userId = msg.from.id;
-  const directGameUrl = `${GAME_URL}?ref=tg_${userId}`;
-
-  const playText = 
-    `🎮 <b>Lenzy Coin O'yini</b>\n\n` +
-    `O'yinga kirish va tangalarni yig'ish uchun quyidagi tugmani bosing 👇`;
-
-  const keyboard = {
-    inline_keyboard: [
-      [
-        {
-          text: "🚀 O'yinni boshlash (Play)",
-          web_app: { url: directGameUrl }
-        }
+  if (command === 'play') {
+    await sendHtml(chatId, `🎮 <b>Lenzy Coin O'yini</b>\nQuyidagi tugmani bosib boshlang 👇`, {
+      inline_keyboard: [
+        [{ text: "🚀 O'yinni boshlash (Play)", web_app: { url: buildGameUrl(`tg_${userId}`) } }],
       ],
-      [
-        {
-          text: "📢 Rasmiy Kanal (@lenzy_coin)",
-          url: "https://t.me/lenzy_coin"
-        }
-      ]
-    ]
-  };
+    });
+    return;
+  }
 
-  await bot.sendMessage(chatId, playText, {
-    parse_mode: 'HTML',
-    reply_markup: keyboard
-  }).catch((e) => console.error(e.message));
-});
+  if (command === 'ref') {
+    await sendHtml(
+      chatId,
+      `👥 <b>Do'stlarni taklif qilish tizimi</b>\n\n` +
+        `🎁 Har bir do'st uchun <b>+10,000 tanga</b> + <b>10% komissiya</b>!\n\n` +
+        `🔗 <b>Sizning referal havolangiz:</b>\n<code>${escapeHtml(myRefLink)}</code>`,
+      {
+        inline_keyboard: [
+          [{ text: "📤 Do'stlarga yuborish", url: shareUrl }],
+          [{ text: "🎮 O'yinga kirish", web_app: { url: buildGameUrl(`tg_${userId}`) } }],
+        ],
+      }
+    );
+    return;
+  }
 
-// ==============================================================================
-// 3. /channel BUYRUG'I - Rasmiy kanal haqida
-// ==============================================================================
-bot.onText(/^\/channel(?:@\w+)?$/i, async (msg) => {
-  const chatId = msg.chat.id;
-  const channelText = 
-    `📢 <b>Lenzy Coin Rasmiy Telegram Kanali:</b> @lenzy_coin\n\n` +
-    `Bizning rasmiy kanalimizga a'zo bo'ling va eng muhim imkoniyatlarni o'tkazib yubormang:\n\n` +
-    `• 🎁 Katta airdrop va sovg'alar tanlovlari\n` +
-    `• 🚀 Yangi xususiyatlar va yangilanishlar xabarlari\n` +
-    `• 💎 Eksklyuziv bonus promokodlari\n` +
-    `• 📈 Token taqsimoti va rivojlanish rejasi (Roadmap)\n\n` +
-    `👇 <b>Kanalga a'zo bo'lish uchun bosing:</b>`;
+  if (command === 'check') {
+    const [chOk, grOk] = await Promise.all([
+      isMember(CHANNEL_USERNAME, userId),
+      isMember(COMMUNITY_USERNAME, userId),
+    ]);
+    await sendHtml(chatId, subCheckText(chOk, grOk), subCheckMarkup(userId, chOk, grOk));
+    return;
+  }
 
-  const keyboard = {
-    inline_keyboard: [
-      [
-        {
-          text: "📢 Kanalga a'zo bo'lish (@lenzy_coin)",
-          url: "https://t.me/lenzy_coin"
-        }
-      ]
-    ]
-  };
+  if (command === 'bonus') {
+    await sendHtml(
+      chatId,
+      `🎁 <b>Lenzy Coin Bonuslari:</b>\n\n` +
+        `• 📅 Kundalik bonus\n` +
+        `• 📢 Kanal (${CHANNEL_USERNAME}): <b>+25,000 tanga</b>\n` +
+        `• 💬 Chat (${COMMUNITY_USERNAME}): <b>+15,000 tanga</b>\n` +
+        `• 👥 Do'st taklifi: <b>+10,000 tanga</b> + 10% komissiya`,
+      {
+        inline_keyboard: [
+          [{ text: "🎁 Bonuslarni olish", web_app: { url: buildGameUrl(`tg_${userId}`) } }],
+          [{ text: '✅ Obunani tekshirish', callback_data: 'check_subs' }],
+        ],
+      }
+    );
+    return;
+  }
 
-  await bot.sendMessage(chatId, channelText, {
-    parse_mode: 'HTML',
-    reply_markup: keyboard
-  }).catch((e) => console.error(e.message));
-});
-
-// ==============================================================================
-// 4. /community BUYRUG'I - O'yinchilar guruhi
-// ==============================================================================
-bot.onText(/^\/community(?:@\w+)?$/i, async (msg) => {
-  const chatId = msg.chat.id;
-  const commText = 
-    `💬 <b>Lenzy Coin Hamjamiyat Chati:</b> @lenzy_coin_chat\n\n` +
-    `Boshqa o'yinchilar bilan suhbatlashing, strategiyalarni muhokama qiling va jamoangizni shakllantiring!`;
-
-  const keyboard = {
-    inline_keyboard: [
-      [
-        {
-          text: "💬 Chatga qo'shilish (@lenzy_coin_chat)",
-          url: "https://t.me/lenzy_coin_chat"
-        }
-      ]
-    ]
-  };
-
-  await bot.sendMessage(chatId, commText, {
-    parse_mode: 'HTML',
-    reply_markup: keyboard
-  }).catch((e) => console.error(e.message));
-});
-
-// ==============================================================================
-// 5. /ref BUYRUG'I - Taklif havolasi va bonuslar
-// ==============================================================================
-bot.onText(/^\/ref(?:@\w+)?$/i, async (msg) => {
-  const chatId = msg.chat.id;
-  const userId = msg.from.id;
-  const botUsername = cachedBotUsername || 'lenzycoin_bot';
-
-  const myRefLink = `https://t.me/${botUsername}?start=ref_${userId}`;
-  const shareText = `🪙 Lenzy Coin o'yiniga qo'shiling va +10,000 tanga oling! 👇\n${myRefLink}`;
-
-  const refText = 
-    `👥 <b>Sizning shaxsiy do'stlik havolangiz:</b>\n\n` +
-    `🔗 <code>${myRefLink}</code>\n\n` +
-    `🎁 <b>Har bir taklif qilingan do'st uchun sizga:</b>\n` +
-    `• <b>+10,000 tanga</b> bir martalik bonus\n` +
-    `• Do'stingiz ishlab topgan tangalaridan <b>10% doimiy komissiya!</b>\n` +
-    `• Do'stingiz ham kirishi bilanoq <b>+10,000 tanga</b> oladi.\n\n` +
-    `Do'stlaringizga yuboring va daromadingizni oshiring!`;
-
-  const keyboard = {
-    inline_keyboard: [
-      [
-        {
-          text: "🚀 Do'stlarga yuborish",
-          url: `https://t.me/share/url?url=${encodeURIComponent(myRefLink)}&text=${encodeURIComponent(shareText)}`
-        }
+  if (command === 'channel') {
+    await sendHtml(chatId, `📢 <b>Rasmiy Kanal:</b> ${CHANNEL_USERNAME}`, {
+      inline_keyboard: [
+        [{ text: "📢 Kanalga a'zo bo'lish", url: `https://t.me/${CHANNEL_USERNAME.replace(/^@/, '')}` }],
       ],
-      [
-        {
-          text: "🎮 O'yinga qaytish",
-          web_app: { url: `${GAME_URL}?ref=tg_${userId}` }
-        }
-      ]
-    ]
-  };
+    });
+    return;
+  }
 
-  await bot.sendMessage(chatId, refText, {
-    parse_mode: 'HTML',
-    reply_markup: keyboard
-  }).catch((e) => console.error(e.message));
-});
-
-// ==============================================================================
-// 6. /bonus BUYRUG'I - Kunlik bonuslar va airdrop ma'lumoti
-// ==============================================================================
-bot.onText(/^\/bonus(?:@\w+)?$/i, async (msg) => {
-  const chatId = msg.chat.id;
-  const userId = msg.from.id;
-
-  const bonusText = 
-    `🎁 <b>Lenzy Coin Mukofotlari va Bonuslar:</b>\n\n` +
-    `1. 📅 <b>Kundalik Bonus:</b> O'yinga har kuni kirib, ko'payib boruvchi tangalarni oling (1-kundan 7-kungacha).\n` +
-    `2. 📢 <b>Kanalga a'zo bo'lish:</b> +25,000 tanga (@lenzy_coin)\n` +
-    `3. 💬 <b>Chatga qo'shilish:</b> +15,000 tanga (@lenzy_coin_chat)\n` +
-    `4. 👥 <b>Do'st taklifi:</b> Har bir do'st uchun +10,000 tanga + 10% doimiy keshbek!\n\n` +
-    `Mukofotlarni olish uchun o'yin ichidagi "Vazifalar" (Tasks) bo'limiga o'ting.`;
-
-  const keyboard = {
-    inline_keyboard: [
-      [
-        {
-          text: "🎁 Bonuslarni olish (O'yinga kirish)",
-          web_app: { url: `${GAME_URL}?ref=tg_${userId}` }
-        }
+  if (command === 'community') {
+    await sendHtml(chatId, `💬 <b>Rasmiy Chat:</b> ${COMMUNITY_USERNAME}`, {
+      inline_keyboard: [
+        [{ text: "💬 Chatga qo'shilish", url: `https://t.me/${COMMUNITY_USERNAME.replace(/^@/, '')}` }],
       ],
-      [
-        {
-          text: "✅ Obunani tekshirish",
-          callback_data: "check_subs"
-        }
-      ]
-    ]
-  };
+    });
+    return;
+  }
 
-  await bot.sendMessage(chatId, bonusText, {
-    parse_mode: 'HTML',
-    reply_markup: keyboard
-  }).catch((e) => console.error(e.message));
-});
+  if (command === 'admins') {
+    await sendHtml(
+      chatId,
+      `👑 <b>Lenzy Coin Rasmiy Adminlari:</b>\n\n• @lenzy_dev\n• @Real_lenzy`
+    );
+    return;
+  }
 
-// ==============================================================================
-// 7. /help BUYRUG'I - O'yin qo'llanmasi
-// ==============================================================================
-bot.onText(/^\/help(?:@\w+)?$/i, async (msg) => {
-  const chatId = msg.chat.id;
-  const userId = msg.from.id;
+  if (command === 'stats') {
+    await sendHtml(
+      chatId,
+      `📊 <b>Bot Holati:</b>\n\n` +
+        `• 🟢 Holat: <b>24/7 Onlayn</b>\n` +
+        `• ⏱ Ish vaqti: <b>${formatUptime()}</b>\n` +
+        `• 🆔 Telegram ID: <code>${userId}</code>\n` +
+        `• 🔗 Havola: <code>${escapeHtml(myRefLink)}</code>`,
+      {
+        inline_keyboard: [[{ text: "📤 Do'stlarga yuborish", url: shareUrl }]],
+      }
+    );
+    return;
+  }
 
-  const helpText = 
-    `ℹ️ <b>Lenzy Coin O'yini Bo'yicha Qo'llanma:</b>\n\n` +
-    `1. 👆 <b>Tap qilib ishlash:</b>\n` +
-    `Ekranni bosganingizda hisobingizga tangalar tushadi. Har bir bosish energiyani sarflaydi.\n\n` +
-    `2. ⚡ <b>Boostlar (Kuchaytirgichlar):</b>\n` +
-    `• <b>Multitap:</b> Bir bosishda ko'proq tanga olish\n` +
-    `• <b>Energy Limit:</b> Maksimal energiya sig'imini oshirish\n` +
-    `• <b>Recharging Speed:</b> Energiya tiklanish tezligini oshirish\n\n` +
-    `3. 🤖 <b>Avto-bot (Offline daromad):</b>\n` +
-    `O'yindan chiqqan bo'lsangiz ham avto-bot 3 soatgacha siz uchun tanga yig'ib beradi.\n\n` +
-    `4. 🏆 <b>Ligalar:</b>\n` +
-    `Ko'proq tanga to'plab yuqori ligalarga ko'tariling va maxsus mukofotlarni qo'lga kiriting.\n\n` +
-    `📢 <b>Rasmiy Kanal:</b> @lenzy_coin\n` +
-    `💬 <b>Muloqot Guruhi:</b> @lenzy_coin_chat`;
+  if (command === 'admin') {
+    if (!isBotAdmin(username)) {
+      await sendHtml(chatId, `⛔ Bu buyruq faqat @lenzy_dev va @Real_lenzy uchun.`);
+      return;
+    }
+    await sendHtml(
+      chatId,
+      `👑 <b>Admin Paneli</b>\n\n` +
+        `• 🤖 Bot: @${escapeHtml(cachedBotUsername)}\n` +
+        `• 🟢 Holat: <b>24/7 Faol</b>\n` +
+        `• ⏱ Ish vaqti: <b>${formatUptime()}</b>\n` +
+        `• 🌐 Game URL: <code>${escapeHtml(GAME_URL)}</code>\n` +
+        `• 👑 Adminlar: @lenzy_dev, @Real_lenzy`,
+      {
+        inline_keyboard: [
+          [{ text: "🎮 O'yin ichidagi Admin Panel", web_app: { url: buildGameUrl(`tg_${userId}`) } }],
+        ],
+      }
+    );
+    return;
+  }
 
-  const keyboard = {
-    inline_keyboard: [
-      [
-        {
-          text: "🎮 O'yinni boshlash",
-          web_app: { url: `${GAME_URL}?ref=tg_${userId}` }
-        }
-      ],
-      [
-        {
-          text: "📢 Rasmiy Kanal (@lenzy_coin)",
-          url: "https://t.me/lenzy_coin"
-        }
-      ]
-    ]
-  };
+  if (command === 'help') {
+    await sendHtml(
+      chatId,
+      `ℹ️ <b>Lenzy Coin Buyruqlar:</b>\n\n` +
+        `/start — O'yinni boshlash\n` +
+        `/play — Mini-o'yinni ochish\n` +
+        `/ref — Referal havola va ulashish\n` +
+        `/check — Obunani tekshirish\n` +
+        `/bonus — Bonuslar haqida\n` +
+        `/channel — Kanal (${CHANNEL_USERNAME})\n` +
+        `/community — Chat (${COMMUNITY_USERNAME})\n` +
+        `/stats — Holat va ID\n` +
+        `/admins — Rasmiy adminlar\n\n` +
+        `👑 <b>Adminlar:</b> @lenzy_dev | @Real_lenzy`,
+      {
+        inline_keyboard: [
+          [{ text: "🎮 O'yinni boshlash", web_app: { url: buildGameUrl(`tg_${userId}`) } }],
+          [{ text: "📤 Do'stlarga yuborish", url: shareUrl }],
+        ],
+      }
+    );
+    return;
+  }
 
-  await bot.sendMessage(chatId, helpText, {
-    parse_mode: 'HTML',
-    reply_markup: keyboard
-  }).catch((e) => console.error(e.message));
-});
+  await sendHtml(chatId, `🪙 Buyruq topilmadi. /start yoki /help buyrug'ini yuboring.`);
+}
 
-// ==============================================================================
-// 8. /check BUYRUG'I - Kanal va Chat obunasini tekshirish
-// ==============================================================================
-async function checkUserSubscription(chatUsername, userId) {
-  try {
-    const member = await bot.getChatMember(chatUsername, userId);
-    // status: 'creator', 'administrator', 'member', 'restricted' (agar guruhda bo'lsa)
-    const validStatuses = ['creator', 'administrator', 'member', 'restricted'];
-    return validStatuses.includes(member.status);
-  } catch (err) {
-    return false;
+async function handleCallback(query) {
+  if (!query?.id) return;
+  if (query.data === 'check_subs') {
+    const userId = query.from.id;
+    const chatId = query.message?.chat?.id ?? userId;
+    const [chOk, grOk] = await Promise.all([
+      isMember(CHANNEL_USERNAME, userId),
+      isMember(COMMUNITY_USERNAME, userId),
+    ]);
+    if (query.message?.message_id) {
+      await tgCall('editMessageText', {
+        chat_id: chatId,
+        message_id: query.message.message_id,
+        text: subCheckText(chOk, grOk),
+        parse_mode: 'HTML',
+        disable_web_page_preview: true,
+        reply_markup: subCheckMarkup(userId, chOk, grOk),
+      });
+    }
+    await tgCall('answerCallbackQuery', {
+      callback_query_id: query.id,
+      text: chOk && grOk ? '✅ Tasdiqlandi!' : '🔄 Tekshirildi!',
+    });
+    return;
+  }
+  await tgCall('answerCallbackQuery', { callback_query_id: query.id });
+}
+
+async function setupBot() {
+  const me = await tgCall('getMe');
+  if (me.ok && me.result?.username) {
+    cachedBotUsername = me.result.username;
+    console.log(`🤖 Bot ulandi: @${cachedBotUsername}`);
+  }
+  await tgCall('deleteWebhook', { drop_pending_updates: false });
+  await tgCall('setChatMenuButton', {
+    menu_button: {
+      type: 'web_app',
+      text: "🎮 Lenzy Coin O'ynash",
+      web_app: { url: GAME_URL },
+    },
+  });
+  await tgCall('setMyCommands', {
+    commands: [
+      { command: 'start', description: "🚀 O'yinni boshlash" },
+      { command: 'play', description: "🎮 O'yinni ochish" },
+      { command: 'ref', description: "👥 Do'stlarni taklif qilish" },
+      { command: 'check', description: '✅ Obunani tekshirish' },
+      { command: 'bonus', description: '🎁 Bonuslar va vazifalar' },
+      { command: 'channel', description: `📢 Kanal (${CHANNEL_USERNAME})` },
+      { command: 'community', description: `💬 Chat (${COMMUNITY_USERNAME})` },
+      { command: 'admins', description: '👑 Rasmiy adminlar' },
+      { command: 'stats', description: '📊 Holat va ID' },
+      { command: 'help', description: "ℹ️ Qo'llanma" },
+      { command: 'admin', description: '🛡 Admin paneli' },
+    ],
+  });
+}
+
+async function main() {
+  await setupBot();
+  console.log('🚀 Lenzy Coin 24/7 bot polling boshlandi...');
+
+  let backoff = 1000;
+  while (running) {
+    activeAbort = new AbortController();
+    const res = await tgCall(
+      'getUpdates',
+      { offset: updateOffset, timeout: 25, allowed_updates: ['message', 'callback_query'] },
+      35000,
+      activeAbort.signal
+    );
+    if (!running) break;
+
+    if (!res.ok) {
+      if (res.error_code === 409) {
+        console.warn('⚠️ 409 Conflict — boshqa nusxa ishlayapti. 10s kutilmoqda...');
+        await sleep(10000);
+      } else if (res.error_code === 429) {
+        await sleep((Number(res.parameters?.retry_after) || 5) * 1000);
+      } else {
+        console.warn('⚠️ Polling xato:', res.description);
+        await sleep(backoff);
+        backoff = Math.min(15000, backoff * 2);
+      }
+      continue;
+    }
+
+    backoff = 1000;
+    for (const update of res.result || []) {
+      updateOffset = Math.max(updateOffset, update.update_id + 1);
+      if (update.message) {
+        handleMessage(update.message).catch((e) => console.warn('msg err:', sanitizeError(e)));
+      } else if (update.callback_query) {
+        handleCallback(update.callback_query).catch((e) => console.warn('cb err:', sanitizeError(e)));
+      }
+    }
   }
 }
 
-bot.onText(/^\/check(?:@\w+)?$/i, async (msg) => {
-  const chatId = msg.chat.id;
-  const userId = msg.from.id;
-
-  const isChannelMember = await checkUserSubscription('@lenzy_coin', userId);
-  const isChatMember = await checkUserSubscription('@lenzy_coin_chat', userId);
-
-  let statusText = `🔍 <b>Obunalarni tekshirish natijasi:</b>\n\n`;
-  statusText += `📢 <b>Rasmiy kanal (@lenzy_coin):</b> ${isChannelMember ? '✅ A\'zo bo\'lgansiz (+25,000 tanga)' : '❌ A\'zo emassiz'}\n`;
-  statusText += `💬 <b>Rasmiy guruh (@lenzy_coin_chat):</b> ${isChatMember ? '✅ A\'zo bo\'lgansiz (+15,000 tanga)' : '❌ A\'zo emassiz'}\n\n`;
-
-  if (isChannelMember && isChatMember) {
-    statusText += `🎉 <b>Tabriklaymiz!</b> Siz ikkala rasmiy resursga ham a'zo bo'lgansiz!\nO'yinga kirib <b>+40,000 tanga</b> umumiy mukofotingizni oling:`;
-  } else {
-    statusText += `💡 <i>Bonuslarni to'liq olish uchun kanal va guruhga a'zo bo'ling va qayta tekshiring!</i>`;
-  }
-
-  const buttons = [];
-  if (!isChannelMember) {
-    buttons.push([{ text: "📢 Kanalga a'zo bo'lish (@lenzy_coin)", url: "https://t.me/lenzy_coin" }]);
-  }
-  if (!isChatMember) {
-    buttons.push([{ text: "💬 Guruhga qo'shilish (@lenzy_coin_chat)", url: "https://t.me/lenzy_coin_chat" }]);
-  }
-  buttons.push([
-    { text: "🔄 Qayta tekshirish", callback_data: "check_subs" },
-    { text: "🎮 O'yinga kirish", web_app: { url: `${GAME_URL}?ref=tg_${userId}` } }
-  ]);
-
-  await bot.sendMessage(chatId, statusText, {
-    parse_mode: 'HTML',
-    reply_markup: { inline_keyboard: buttons }
-  }).catch((e) => console.error(e.message));
+process.on('unhandledRejection', (err) => console.warn('unhandledRejection:', sanitizeError(err)));
+process.on('uncaughtException', (err) => console.warn('uncaughtException:', sanitizeError(err)));
+process.on('SIGINT', () => {
+  running = false;
+  activeAbort?.abort();
+});
+process.on('SIGTERM', () => {
+  running = false;
+  activeAbort?.abort();
 });
 
-// Callback query handler for "🔄 Qayta tekshirish"
-bot.on('callback_query', async (query) => {
-  try {
-    if (query.data === 'check_subs') {
-      const userId = query.from.id;
-      const chatId = query.message ? query.message.chat.id : userId;
-
-      const isChannelMember = await checkUserSubscription('@lenzy_coin', userId);
-      const isChatMember = await checkUserSubscription('@lenzy_coin_chat', userId);
-
-      let statusText = `🔍 <b>Obunalarni tekshirish natijasi:</b>\n\n`;
-      statusText += `📢 <b>Rasmiy kanal (@lenzy_coin):</b> ${isChannelMember ? '✅ A\'zo bo\'lgansiz (+25,000 tanga)' : '❌ A\'zo emassiz'}\n`;
-      statusText += `💬 <b>Rasmiy guruh (@lenzy_coin_chat):</b> ${isChatMember ? '✅ A\'zo bo\'lgansiz (+15,000 tanga)' : '❌ A\'zo emassiz'}\n\n`;
-
-      if (isChannelMember && isChatMember) {
-        statusText += `🎉 <b>Tabriklaymiz!</b> Siz ikkala rasmiy resursga ham a'zo bo'lgansiz!\nO'yinga kirib <b>+40,000 tanga</b> umumiy mukofotingizni oling:`;
-      } else {
-        statusText += `💡 <i>Bonuslarni to'liq olish uchun kanal va guruhga a'zo bo'ling va qayta tekshiring!</i>`;
-      }
-
-      const buttons = [];
-      if (!isChannelMember) {
-        buttons.push([{ text: "📢 Kanalga a'zo bo'lish (@lenzy_coin)", url: "https://t.me/lenzy_coin" }]);
-      }
-      if (!isChatMember) {
-        buttons.push([{ text: "💬 Guruhga qo'shilish (@lenzy_coin_chat)", url: "https://t.me/lenzy_coin_chat" }]);
-      }
-      buttons.push([
-        { text: "🔄 Qayta tekshirish", callback_data: "check_subs" },
-        { text: "🎮 O'yinga kirish", web_app: { url: `${GAME_URL}?ref=tg_${userId}` } }
-      ]);
-
-      if (query.message) {
-        await bot.editMessageText(statusText, {
-          chat_id: chatId,
-          message_id: query.message.message_id,
-          parse_mode: 'HTML',
-          reply_markup: { inline_keyboard: buttons }
-        }).catch(() => {});
-      }
-      await bot.answerCallbackQuery(query.id, { text: "Tekshirildi!" }).catch(() => {});
-    }
-  } catch (err) {
-    bot.answerCallbackQuery(query.id).catch(() => {});
-  }
+main().catch((err) => {
+  console.error('Fatal bot error:', sanitizeError(err));
+  process.exit(1);
 });
-
-// Noma'lum buyruqlar va xabarlar uchun aqlli yo'naltiruvchi
-bot.on('message', async (msg) => {
-  // Faqat oddiy matnli xabarlar va buyruq bo'lmaganlari uchun
-  if (!msg.text || msg.text.startsWith('/')) return;
-
-  // Agar shaxsiy chatda biron matn yozsa, o'yinga kirish tugmasini ko'rsatish
-  if (msg.chat.type === 'private') {
-    const userId = msg.from.id;
-    const directGameUrl = `${GAME_URL}?ref=tg_${userId}`;
-    await bot.sendMessage(
-      msg.chat.id,
-      `🪙 <b>Lenzy Coin</b> o'yiniga xush kelibsiz!\nO'ynash uchun pastdagi tugmani bosing yoki /start buyrug'ini yuboring.`,
-      {
-        parse_mode: 'HTML',
-        reply_markup: {
-          inline_keyboard: [
-            [{ text: "🎮 O'yinni boshlash (Play)", web_app: { url: directGameUrl } }]
-          ]
-        }
-      }
-    ).catch(() => {});
-  }
-});
-
-console.log('🚀 Lenzy Coin Telegram Boti (@lenzycoin_bot) Node.js da muvaffaqiyatli ishga tushdi...');

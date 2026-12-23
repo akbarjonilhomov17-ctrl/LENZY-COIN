@@ -11,7 +11,8 @@ import {
   limit, 
   getDocs,
   increment,
-  serverTimestamp 
+  runTransaction,
+  onSnapshot
 } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { UserGameState, TelegramUser, LeaderboardUser, FriendItem, LeaderboardCategory } from '../types';
@@ -29,7 +30,7 @@ const AVATAR_COLORS = [
   'bg-orange-600'
 ];
 
-export const ADMIN_USERNAMES = ['lenzy_dev', 'lenzy_admin'];
+export const ADMIN_USERNAMES = ['lenzy_dev', 'real_lenzy'];
 
 export function isAdminUser(username?: string): boolean {
   if (!username) return false;
@@ -442,51 +443,91 @@ export async function initializeUserOnline(): Promise<{ state: UserGameState; of
       });
 
     } else {
-      // New user registration in Firestore!
-      let welcomeBonus = 0;
-      let referredByVal: string | null = null;
-
-      // Handle referral bonus if valid referrer
+      // New user registration in Firestore with atomic referral crediting!
+      let candidateReferrer: { docId: string; data: Record<string, any> } | null = null;
       if (refCode && refCode !== userId) {
         try {
-          const referrer = await resolveReferrer(refCode);
-
-          if (referrer && referrer.docId !== userId) {
-            referredByVal = referrer.docId;
-            welcomeBonus = 10000;
-            
-            // Reward referrer with +1 referral count and +10,000 coins in Firestore
-            const referrerDocRef = doc(db, 'users', referrer.docId);
-            await updateDoc(referrerDocRef, {
-              referralCount: increment(1),
-              friendsCount: increment(1),
-              coins: increment(10000),
-              totalEarnedCoins: increment(10000)
-            });
-
-            // Clear pending referral after successful link
-            if (typeof window !== 'undefined') {
-              localStorage.removeItem('lenzy_pending_ref');
-            }
+          const resolved = await resolveReferrer(refCode);
+          if (resolved && resolved.docId !== userId) {
+            candidateReferrer = resolved;
           }
         } catch (err) {
-          console.warn('Referral check error:', err);
+          console.warn('Referral resolve error:', err);
         }
       }
 
-      loadedState.coins += welcomeBonus;
-      loadedState.totalEarnedCoins += welcomeBonus;
-      loadedState.referredBy = referredByVal;
+      let awardedReferral = false;
+      let inviterTelegramId: string | null = null;
 
-      const firestoreData = sanitizeForFirestore({
-        ...loadedState,
-        photoUrl: loadedState.photoUrl || null,
-        createdAt: Date.now(),
-        lastActiveTimestamp: Date.now(),
-        isOnline: true
+      await runTransaction(db, async (tx) => {
+        const existingUserSnap = await tx.get(userDocRef);
+        if (existingUserSnap.exists()) {
+          // Another tab/load already created this user — do not double-credit referrer
+          const existing = existingUserSnap.data();
+          loadedState = {
+            ...loadedState,
+            ...existing,
+            userId,
+          };
+          return;
+        }
+
+        let welcomeBonus = 0;
+        let referredByVal: string | null = null;
+
+        if (candidateReferrer) {
+          const referrerDocRef = doc(db, 'users', candidateReferrer.docId);
+          const referrerSnap = await tx.get(referrerDocRef);
+          if (referrerSnap.exists() && referrerSnap.id !== userId) {
+            const refData = referrerSnap.data();
+            referredByVal = referrerSnap.id;
+            welcomeBonus = 10000;
+            awardedReferral = true;
+            inviterTelegramId = refData.telegramId
+              ? String(refData.telegramId)
+              : (referrerSnap.id.startsWith('tg_') ? referrerSnap.id.replace(/^tg_/, '') : null);
+
+            tx.update(referrerDocRef, {
+              referralCount: increment(1),
+              friendsCount: increment(1),
+              coins: increment(10000),
+              totalEarnedCoins: increment(10000),
+            });
+          }
+        }
+
+        loadedState.coins += welcomeBonus;
+        loadedState.totalEarnedCoins += welcomeBonus;
+        loadedState.referredBy = referredByVal;
+
+        const firestoreData = sanitizeForFirestore({
+          ...loadedState,
+          photoUrl: loadedState.photoUrl || null,
+          createdAt: Date.now(),
+          lastActiveTimestamp: Date.now(),
+          isOnline: true,
+        });
+
+        tx.set(userDocRef, firestoreData);
       });
 
-      await setDoc(userDocRef, firestoreData);
+      if (awardedReferral) {
+        if (typeof window !== 'undefined') {
+          localStorage.removeItem('lenzy_pending_ref');
+        }
+        // Fire-and-forget Telegram notification to the inviter
+        if (inviterTelegramId && /^\d{4,20}$/.test(inviterTelegramId)) {
+          fetch('/api/referral/notify', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              inviterTelegramId,
+              friendName: loadedState.firstName || loadedState.username || "Yangi do'st",
+              friendId: userId,
+            }),
+          }).catch(() => {});
+        }
+      }
     }
   } catch (error) {
     console.error('Firestore init error, using local fallback:', error);
@@ -520,6 +561,7 @@ export async function saveUserOnline(state: UserGameState): Promise<void> {
 
   try {
     const userDocRef = doc(db, 'users', state.userId);
+    // Do not overwrite server-side referralCount/friendsCount/referredBy during routine saves
     await setDoc(userDocRef, {
       userId: state.userId,
       telegramId: state.telegramId,
@@ -528,8 +570,6 @@ export async function saveUserOnline(state: UserGameState): Promise<void> {
       lastName: state.lastName || null,
       photoUrl: state.photoUrl || null,
       avatarBg: state.avatarBg,
-      referredBy: state.referredBy || null,
-      referralCount: state.referralCount || 0,
 
       coins: state.coins,
       totalTappedCoins: state.totalTappedCoins,
@@ -553,8 +593,8 @@ export async function saveUserOnline(state: UserGameState): Promise<void> {
       lastDailyClaimTimestamp: state.lastDailyClaimTimestamp,
 
       totalTapsCount: state.totalTapsCount,
-      friendsCount: state.friendsCount,
       lastActiveTimestamp: Date.now(),
+      isOnline: true,
     }, { merge: true });
   } catch (err) {
     console.error('Error saving state to Firestore:', err);
@@ -688,6 +728,32 @@ export async function fetchOnlineLeaderboard(
 }
 
 /**
+ * Map a Firestore user doc into a FriendItem
+ */
+function mapDocToFriend(docId: string, d: Record<string, any>): FriendItem {
+  const name = d.firstName
+    ? `${d.firstName}${d.lastName ? ' ' + d.lastName : ''}`
+    : (d.username || "Do'st");
+
+  const dateStr = d.createdAt
+    ? new Date(d.createdAt).toLocaleDateString('uz-UZ', { day: '2-digit', month: 'short' })
+    : 'Bugun';
+
+  return {
+    id: docId,
+    name,
+    username: d.username ? `@${d.username}` : `@user_${docId.slice(-4)}`,
+    photoUrl: d.photoUrl || undefined,
+    avatarBg: d.avatarBg || getRandomAvatarBg(name),
+    joinedDate: dateStr,
+    coinsEarned: Math.max(d.totalEarnedCoins || 0, d.coins || 0),
+    isPremium: false,
+    bonusClaimed: true,
+    bonusAmount: 10000,
+  };
+}
+
+/**
  * Fetch real friends referred by current user from Firestore (NO BOTS, only real invited users)
  */
 export async function fetchOnlineFriends(userId: string): Promise<FriendItem[]> {
@@ -699,29 +765,8 @@ export async function fetchOnlineFriends(userId: string): Promise<FriendItem[]> 
     const snap = await getDocs(q);
 
     const friends: FriendItem[] = [];
-
     snap.forEach((docSnap) => {
-      const d = docSnap.data();
-      const name = d.firstName 
-        ? `${d.firstName}${d.lastName ? ' ' + d.lastName : ''}`
-        : (d.username || 'Do\'st');
-
-      const dateStr = d.createdAt 
-        ? new Date(d.createdAt).toLocaleDateString('uz-UZ', { day: '2-digit', month: 'short' })
-        : 'Bugun';
-
-      friends.push({
-        id: docSnap.id,
-        name,
-        username: d.username ? `@${d.username}` : `@user_${docSnap.id.slice(-4)}`,
-        photoUrl: d.photoUrl || undefined,
-        avatarBg: d.avatarBg || getRandomAvatarBg(name),
-        joinedDate: dateStr,
-        coinsEarned: d.coins || 0,
-        isPremium: false,
-        bonusClaimed: true, // Automatically credited to referrer upon joining
-        bonusAmount: 10000
-      });
+      friends.push(mapDocToFriend(docSnap.id, docSnap.data()));
     });
 
     return friends;
@@ -729,6 +774,91 @@ export async function fetchOnlineFriends(userId: string): Promise<FriendItem[]> 
     console.error('Error fetching online friends:', error);
     return [];
   }
+}
+
+/**
+ * Subscribe to real-time referred friends list from Firestore
+ */
+export function subscribeToOnlineFriends(
+  userId: string,
+  onUpdate: (friends: FriendItem[]) => void,
+  onError?: (error: unknown) => void
+): () => void {
+  if (!userId) return () => {};
+
+  const usersCol = collection(db, 'users');
+  const q = query(usersCol, where('referredBy', '==', userId), limit(100));
+
+  return onSnapshot(
+    q,
+    (snap) => {
+      const friends: FriendItem[] = [];
+      snap.forEach((docSnap) => {
+        friends.push(mapDocToFriend(docSnap.id, docSnap.data()));
+      });
+      onUpdate(friends);
+    },
+    (error) => {
+      console.error('Real-time friends listener error:', error);
+      if (onError) onError(error);
+    }
+  );
+}
+
+/**
+ * Subscribe to the current user's live referral counter so new friend bonuses
+ * appear immediately without overwriting them on tap sync.
+ */
+export function subscribeToUserReferrals(
+  userId: string,
+  onReferralUpdate: (data: { referralCount: number; friendsCount: number }) => void
+): () => void {
+  if (!userId) return () => {};
+  const userDocRef = doc(db, 'users', userId);
+  return onSnapshot(
+    userDocRef,
+    (snap) => {
+      if (!snap.exists()) return;
+      const d = snap.data();
+      onReferralUpdate({
+        referralCount: typeof d.referralCount === 'number' ? d.referralCount : 0,
+        friendsCount: typeof d.friendsCount === 'number' ? d.friendsCount : 0,
+      });
+    },
+    (err) => {
+      console.warn('Referral counter listener warning:', err);
+    }
+  );
+}
+
+/**
+ * Fetch public Telegram bot info (username & online status) from backend server
+ */
+export async function fetchBotInfo(): Promise<{
+  username: string;
+  online: boolean;
+  admins: string[];
+}> {
+  try {
+    const res = await fetch('/api/bot-info');
+    if (res.ok) {
+      const data = await res.json();
+      if (data && typeof data.username === 'string' && data.username.trim()) {
+        return {
+          username: data.username.replace(/^@/, '').trim(),
+          online: !!data.online,
+          admins: Array.isArray(data.admins) ? data.admins : ['@lenzy_dev', '@Real_lenzy'],
+        };
+      }
+    }
+  } catch {
+    // Fallback to default username if server info unavailable
+  }
+  return {
+    username: 'lenzycoin_bot',
+    online: false,
+    admins: ['@lenzy_dev', '@Real_lenzy'],
+  };
 }
 
 /**
@@ -898,7 +1028,10 @@ export async function adminResetAllUsersStats(): Promise<number> {
  * If running in Telegram WebApp or with a valid telegramId, it asks the backend bot API,
  * or verifies via Telegram WebApp / API check.
  */
-export async function checkTelegramMembership(chatId: string, telegramId?: string): Promise<{ isMember: boolean; verified: boolean; message?: string }> {
+export async function checkTelegramMembership(
+  chatId: string,
+  telegramId?: string
+): Promise<{ isMember: boolean; verified: boolean; configured?: boolean; message?: string }> {
   try {
     // Determine user's Telegram ID
     let tgId = telegramId;
@@ -911,33 +1044,42 @@ export async function checkTelegramMembership(chatId: string, telegramId?: strin
       }
     }
 
-    // Call server endpoint if available
+    // Call server endpoint
     const response = await fetch('/api/check-subscription', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         chatId,
-        telegramId: tgId
-      })
+        telegramId: tgId,
+      }),
     });
 
     if (response.ok) {
       const data = await response.json();
+      if (data.configured === false) {
+        return {
+          isMember: false,
+          verified: false,
+          configured: false,
+          message: data.message || "Bot token sozlanmagan. Iltimos, BOT_TOKEN ni server sozlamalariga qo'shing.",
+        };
+      }
       return {
         isMember: !!data.isMember,
         verified: !!data.verified,
-        message: data.message
+        configured: data.configured !== false,
+        message: data.message,
       };
     }
   } catch (err) {
     console.warn('Membership check server error:', err);
   }
 
-  // Graceful fallback if server route is not available (e.g. static preview or no token yet)
   return {
-    isMember: true,
+    isMember: false,
     verified: false,
-    message: "Obuna tekshirildi"
+    configured: false,
+    message: "Serverga ulanib bo'lmadi. Qayta urinib ko'ring.",
   };
 }
 

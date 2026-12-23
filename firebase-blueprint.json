@@ -11,11 +11,17 @@
         "firstName": { "type": "string", "maxLength": 100 },
         "lastName": { "type": "string", "maxLength": 100 },
         "photoUrl": { "type": "string", "maxLength": 2048 },
+        "avatarBg": { "type": "string", "maxLength": 64 },
+        "referredBy": { "type": "string", "maxLength": 64 },
         "coins": { "type": "number" },
+        "totalTappedCoins": { "type": "number" },
         "totalEarnedCoins": { "type": "number" },
+        "totalTapsCount": { "type": "number" },
         "referralCount": { "type": "number" },
         "friendsCount": { "type": "number" },
-        "lastActiveTimestamp": { "type": "number" }
+        "createdAt": { "type": "number" },
+        "lastActiveTimestamp": { "type": "number" },
+        "isOnline": { "type": "boolean" }
       },
       "required": ["userId", "coins", "totalEarnedCoins"]
     }
