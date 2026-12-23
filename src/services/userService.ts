@@ -19,6 +19,44 @@ import { UserGameState, TelegramUser, LeaderboardUser, FriendItem, LeaderboardCa
 
 const USER_ID_KEY = 'lenzy_user_unique_id';
 
+enum OperationType {
+  CREATE = 'create',
+  UPDATE = 'update',
+  DELETE = 'delete',
+  LIST = 'list',
+  GET = 'get',
+  WRITE = 'write',
+}
+
+function isOfflineOrUnavailableError(err: unknown): boolean {
+  if (!err) return false;
+  const code = typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code) : '';
+  const msg = err instanceof Error ? err.message : String(err);
+  return (
+    code === 'unavailable' ||
+    msg.includes('the client is offline') ||
+    msg.includes('Could not reach Cloud Firestore') ||
+    msg.includes('offline')
+  );
+}
+
+function logFirestoreError(error: unknown, operationType: OperationType, path: string | null, context: string): void {
+  if (isOfflineOrUnavailableError(error)) {
+    console.warn(`${context} (offline fallback active):`, error instanceof Error ? error.message : String(error));
+    return;
+  }
+  const errInfo = {
+    error: error instanceof Error ? error.message : String(error),
+    operationType,
+    path,
+    authInfo: {
+      userId: null,
+      providerInfo: [],
+    },
+  };
+  console.error(`${context}:`, JSON.stringify(errInfo));
+}
+
 const AVATAR_COLORS = [
   'bg-amber-600',
   'bg-blue-600',
@@ -175,6 +213,18 @@ export function getTelegramData(): { user?: TelegramUser; startParam?: string } 
     console.warn('Telegram data extraction error:', e);
     return {};
   }
+}
+
+/**
+ * Returns true if the current session has a real numeric Telegram user ID
+ * (from Telegram WebApp SDK, URL hash/search, or cached Telegram login).
+ */
+export function hasRealTelegramUser(): boolean {
+  if (typeof window === 'undefined') return false;
+  const { user } = getTelegramData();
+  if (user?.id && /^\d{4,20}$/.test(String(user.id))) return true;
+  const cached = localStorage.getItem('lenzy_tg_id');
+  return Boolean(cached && /^\d{4,20}$/.test(cached));
 }
 
 /**
@@ -414,12 +464,28 @@ export async function initializeUserOnline(): Promise<{ state: UserGameState; of
         referredBy: data.referredBy ?? null,
       };
 
+      const now = Date.now();
+      const prevActiveTs = loadedState.lastActiveTimestamp || now;
+      const elapsedSeconds = Math.max(0, Math.floor((now - prevActiveTs) / 1000));
+
+      // Regenerate energy accumulated while away
+      if (elapsedSeconds > 0 && loadedState.energy < loadedState.maxEnergy) {
+        loadedState.energy = Math.min(
+          loadedState.maxEnergy,
+          loadedState.energy + elapsedSeconds * (loadedState.energyRechargeRate || 1)
+        );
+      }
+
+      // Reset daily free boosters (Full Energy & Turbo Tap) on a new calendar day
+      if (new Date(prevActiveTs).toDateString() !== new Date(now).toDateString()) {
+        loadedState.fullEnergyRemaining = 3;
+        loadedState.turboTapRemaining = 3;
+      }
+
       // Calculate offline earnings from Auto Tap Bot if purchased
       if (loadedState.autoBotLevel > 0 && loadedState.lastActiveTimestamp) {
-        const now = Date.now();
-        const diffSeconds = Math.floor((now - loadedState.lastActiveTimestamp) / 1000);
         // Max 3 hours offline earnings
-        const cappedSeconds = Math.min(diffSeconds, 3 * 3600);
+        const cappedSeconds = Math.min(elapsedSeconds, 3 * 3600);
         if (cappedSeconds > 30) {
           const coinsPerSec = (loadedState.autoBotLevel * 3000) / 3600;
           offlineCoins = Math.floor(cappedSeconds * coinsPerSec);
@@ -429,9 +495,11 @@ export async function initializeUserOnline(): Promise<{ state: UserGameState; of
         }
       }
 
+      loadedState.lastActiveTimestamp = now;
+
       // Update active timestamp and latest Telegram profile
       await updateDoc(userDocRef, {
-        lastActiveTimestamp: Date.now(),
+        lastActiveTimestamp: now,
         firstName: loadedState.firstName || 'Player',
         lastName: loadedState.lastName || '',
         username: loadedState.username || `user_${userId.slice(-5)}`,
@@ -439,7 +507,11 @@ export async function initializeUserOnline(): Promise<{ state: UserGameState; of
         avatarBg: loadedState.avatarBg,
         telegramId: loadedState.telegramId,
         coins: loadedState.coins,
-        totalEarnedCoins: loadedState.totalEarnedCoins
+        totalEarnedCoins: loadedState.totalEarnedCoins,
+        energy: loadedState.energy,
+        fullEnergyRemaining: loadedState.fullEnergyRemaining,
+        turboTapRemaining: loadedState.turboTapRemaining,
+        isOnline: true,
       });
 
     } else {
@@ -530,7 +602,7 @@ export async function initializeUserOnline(): Promise<{ state: UserGameState; of
       }
     }
   } catch (error) {
-    console.error('Firestore init error, using local fallback:', error);
+    logFirestoreError(error, OperationType.GET, `users/${userId}`, 'Firestore init fallback');
     // Fallback to local storage
     const local = localStorage.getItem('lenzy_user_game_state');
     if (local) {
@@ -597,7 +669,7 @@ export async function saveUserOnline(state: UserGameState): Promise<void> {
       isOnline: true,
     }, { merge: true });
   } catch (err) {
-    console.error('Error saving state to Firestore:', err);
+    logFirestoreError(err, OperationType.WRITE, `users/${state.userId}`, 'Error saving state to Firestore');
   }
 }
 
@@ -704,7 +776,7 @@ export async function fetchOnlineLeaderboard(
     // Assign 1-indexed ranks
     return users.map((u, i) => ({ ...u, rank: i + 1 }));
   } catch (error) {
-    console.error('Error fetching online leaderboard:', error);
+    logFirestoreError(error, OperationType.LIST, 'users', 'Error fetching online leaderboard');
     
     // Fallback: only current user
     const displayName = currentUser.firstName 
@@ -771,7 +843,7 @@ export async function fetchOnlineFriends(userId: string): Promise<FriendItem[]> 
 
     return friends;
   } catch (error) {
-    console.error('Error fetching online friends:', error);
+    logFirestoreError(error, OperationType.LIST, 'users', 'Error fetching online friends');
     return [];
   }
 }
@@ -799,7 +871,7 @@ export function subscribeToOnlineFriends(
       onUpdate(friends);
     },
     (error) => {
-      console.error('Real-time friends listener error:', error);
+      logFirestoreError(error, OperationType.LIST, 'users', 'Real-time friends listener error');
       if (onError) onError(error);
     }
   );
@@ -811,7 +883,12 @@ export function subscribeToOnlineFriends(
  */
 export function subscribeToUserReferrals(
   userId: string,
-  onReferralUpdate: (data: { referralCount: number; friendsCount: number }) => void
+  onReferralUpdate: (data: {
+    referralCount: number;
+    friendsCount: number;
+    coins: number;
+    totalEarnedCoins: number;
+  }) => void
 ): () => void {
   if (!userId) return () => {};
   const userDocRef = doc(db, 'users', userId);
@@ -823,6 +900,8 @@ export function subscribeToUserReferrals(
       onReferralUpdate({
         referralCount: typeof d.referralCount === 'number' ? d.referralCount : 0,
         friendsCount: typeof d.friendsCount === 'number' ? d.friendsCount : 0,
+        coins: typeof d.coins === 'number' ? d.coins : 0,
+        totalEarnedCoins: typeof d.totalEarnedCoins === 'number' ? d.totalEarnedCoins : 0,
       });
     },
     (err) => {

@@ -272,41 +272,8 @@ export const DAILY_BONUSES: DailyBonusDay[] = [
   { day: 7, rewardCoins: 300000, isSpecial: true }
 ];
 
-export const INITIAL_FRIENDS: FriendItem[] = [
-  {
-    id: 'f1',
-    name: 'Sardorbek Rahimov',
-    username: '@sardor_dev',
-    avatarBg: 'bg-emerald-600',
-    joinedDate: 'Bugun',
-    coinsEarned: 34500,
-    isPremium: true,
-    bonusClaimed: false,
-    bonusAmount: 50000
-  },
-  {
-    id: 'f2',
-    name: 'Dilnoza Karimova',
-    username: '@dilnoza_k',
-    avatarBg: 'bg-pink-600',
-    joinedDate: 'Kecha',
-    coinsEarned: 18200,
-    isPremium: false,
-    bonusClaimed: true,
-    bonusAmount: 10000
-  },
-  {
-    id: 'f3',
-    name: 'Bobur Mirzo',
-    username: '@bobur_uz',
-    avatarBg: 'bg-blue-600',
-    joinedDate: '2 kun oldin',
-    coinsEarned: 89000,
-    isPremium: true,
-    bonusClaimed: true,
-    bonusAmount: 50000
-  }
-];
+export const INITIAL_FRIENDS: FriendItem[] = [];
 
 export const INITIAL_LEADERBOARD: LeaderboardUser[] = [];
+
 

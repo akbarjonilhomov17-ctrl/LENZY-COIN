@@ -31,7 +31,9 @@ BOT_TOKEN = os.environ.get("BOT_TOKEN", "").strip()
 if not BOT_TOKEN:
     sys.exit("❌ BOT_TOKEN topilmadi! Tokenni .env yoki environment o'zgaruvchisiga qo'ying.")
 
-GAME_URL = (os.environ.get("GAME_URL") or os.environ.get("APP_URL") or "https://lenzycoin.vercel.app").rstrip("/")
+_raw_app_url = (os.environ.get("APP_URL") or "").strip()
+_public_app_url = _raw_app_url if (_raw_app_url and "ais-dev-" not in _raw_app_url) else ""
+GAME_URL = (os.environ.get("GAME_URL") or _public_app_url or "https://lenzycoin.vercel.app").rstrip("/")
 CHANNEL_USERNAME = os.environ.get("CHANNEL_USERNAME", "@lenzy_coin").strip()
 COMMUNITY_USERNAME = os.environ.get("COMMUNITY_USERNAME", "@lenzy_coin_chat").strip()
 BANNER_URL = "https://images.unsplash.com/photo-1621416894569-0f39ed31d247?w=800&auto=format&fit=crop&q=80"

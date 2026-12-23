@@ -1,10 +1,10 @@
-import React, { useState } from 'react';
-import { CheckCircle2, Clock, Send, MessageSquare, Twitter, CalendarCheck, Flame, UserPlus, Users, Award, Crown, Sparkles, ArrowUpRight, Check, Loader2, AlertCircle } from 'lucide-react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { CheckCircle2, Send, MessageSquare, Twitter, CalendarCheck, Flame, UserPlus, Users, Award, Crown, Sparkles, ArrowUpRight, Check, Loader2, AlertCircle, RefreshCw } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import { TaskItem, UserGameState } from '../types';
 import { formatNumberWithCommas, formatCoins } from '../utils/storage';
 import { soundEffects, triggerHaptic } from '../utils/audio';
-import { checkTelegramMembership } from '../services/userService';
+import { checkTelegramMembership, hasRealTelegramUser } from '../services/userService';
 
 interface TasksViewProps {
   tasks: TaskItem[];
@@ -25,7 +25,94 @@ export const TasksView: React.FC<TasksViewProps> = ({
 }) => {
   const [activeTab, setActiveTab] = useState<'social' | 'daily' | 'achievements'>('social');
   const [checkingTaskId, setCheckingTaskId] = useState<string | null>(null);
-  const [feedbackMessage, setFeedbackMessage] = useState<{ id: string; text: string; isError?: boolean } | null>(null);
+  const [openedTaskIds, setOpenedTaskIds] = useState<Record<string, boolean>>({});
+  const [feedbackMessage, setFeedbackMessage] = useState<{ id: string; text: string; isError?: boolean; isInfo?: boolean } | null>(null);
+  const tasksRef = useRef<TaskItem[]>(tasks);
+  const autoCheckingRef = useRef(false);
+
+  useEffect(() => {
+    tasksRef.current = tasks;
+  }, [tasks]);
+
+  const verifyTelegramTask = useCallback(async (task: TaskItem, silent = false): Promise<boolean> => {
+    if (!task.targetChatId || task.isCompleted || task.isClaimed) return false;
+    if (!silent) {
+      setCheckingTaskId(task.id);
+      setFeedbackMessage(null);
+    }
+    try {
+      const result = await checkTelegramMembership(task.targetChatId, gameState.telegramId);
+      if (result.isMember && result.verified) {
+        onUpdateTask(task.id, { isCompleted: true });
+        setOpenedTaskIds((prev) => {
+          const next = { ...prev };
+          delete next[task.id];
+          return next;
+        });
+        setFeedbackMessage({ id: task.id, text: "✅ Obuna tasdiqlandi! Mukofotni oling.", isError: false });
+        soundEffects.playCritTap(gameState.soundEnabled);
+        triggerHaptic(gameState.vibrationEnabled, 25);
+        return true;
+      }
+      if (!silent) {
+        setFeedbackMessage({
+          id: task.id,
+          text: result.message || "⚠️ Siz hali a'zo bo'lmadingiz! Kanal/chatga a'zo bo'lib qayta tekshiring.",
+          isError: true,
+        });
+        triggerHaptic(gameState.vibrationEnabled, 15);
+      }
+      return false;
+    } catch {
+      if (!silent) {
+        setFeedbackMessage({
+          id: task.id,
+          text: "⚠️ Obunani tekshirishda xatolik yuz berdi. Qayta urinib ko'ring.",
+          isError: true,
+        });
+      }
+      return false;
+    } finally {
+      if (!silent) {
+        setCheckingTaskId(null);
+      }
+    }
+  }, [gameState.telegramId, gameState.soundEnabled, gameState.vibrationEnabled, onUpdateTask]);
+
+  const autoVerifyPendingTelegramTasks = useCallback(async (onlyOpened: boolean) => {
+    if (autoCheckingRef.current || !hasRealTelegramUser()) return;
+    const pending = tasksRef.current.filter(
+      (t) => t.targetChatId && !t.isCompleted && !t.isClaimed && (!onlyOpened || openedTaskIds[t.id])
+    );
+    if (pending.length === 0) return;
+    autoCheckingRef.current = true;
+    try {
+      await Promise.all(pending.map((task) => verifyTelegramTask(task, true)));
+    } finally {
+      autoCheckingRef.current = false;
+    }
+  }, [openedTaskIds, verifyTelegramTask]);
+
+  // Auto-verify already-subscribed Telegram channels/chats when opening Quests
+  useEffect(() => {
+    autoVerifyPendingTelegramTasks(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [gameState.telegramId]);
+
+  // Automatically re-check when user switches back from Telegram channel to the app
+  useEffect(() => {
+    const handleReturn = () => {
+      if (document.visibilityState === 'visible') {
+        autoVerifyPendingTelegramTasks(true);
+      }
+    };
+    document.addEventListener('visibilitychange', handleReturn);
+    window.addEventListener('focus', handleReturn);
+    return () => {
+      document.removeEventListener('visibilitychange', handleReturn);
+      window.removeEventListener('focus', handleReturn);
+    };
+  }, [autoVerifyPendingTelegramTasks]);
 
   const openExternalLink = (url: string) => {
     try {
@@ -115,62 +202,42 @@ export const TasksView: React.FC<TasksViewProps> = ({
       }
     }
 
-    // Open channel / group link
+    // Telegram channel/chat task: first click opens channel & arms auto-check;
+    // clicking again ("Tekshirish") verifies subscription immediately.
+    if (task.targetChatId) {
+      soundEffects.playTap(gameState.soundEnabled);
+      if (!openedTaskIds[task.id]) {
+        if (task.actionUrl) {
+          openExternalLink(task.actionUrl);
+        }
+        setOpenedTaskIds((prev) => ({ ...prev, [task.id]: true }));
+        setFeedbackMessage({
+          id: task.id,
+          text: "Kanalga a'zo bo'lib qayting — avtomatik tekshiriladi yoki «Tekshirish» ni bosing.",
+          isInfo: true,
+        });
+        return;
+      }
+      await verifyTelegramTask(task, false);
+      return;
+    }
+
+    // Open external link for non-Telegram social tasks
     if (task.actionUrl) {
       openExternalLink(task.actionUrl);
     }
 
-    // If it's a telegram channel or chat task, initiate automatic check
     setCheckingTaskId(task.id);
     setFeedbackMessage(null);
     soundEffects.playTap(gameState.soundEnabled);
 
-    // If task has targetChatId (like @lenzy_coin or @lenzy_coin_chat), verify subscription
-    if (task.targetChatId) {
-      try {
-        const result = await checkTelegramMembership(task.targetChatId, gameState.telegramId);
-
-        if (result.isMember && result.verified) {
-          // Real server-verified subscription success!
-          setTimeout(() => {
-            onUpdateTask(task.id, { isCompleted: true });
-            setCheckingTaskId(null);
-            setFeedbackMessage({ id: task.id, text: "✅ Obuna tasdiqlandi! Mukofotni oling.", isError: false });
-            soundEffects.playCritTap(gameState.soundEnabled);
-            triggerHaptic(gameState.vibrationEnabled, 25);
-          }, 800);
-        } else {
-          setTimeout(() => {
-            setCheckingTaskId(null);
-            setFeedbackMessage({
-              id: task.id,
-              text: result.message || "⚠️ Siz hali a'zo bo'lmadingiz! Iltimos, kanal/chatga a'zo bo'ling va qayta bosing.",
-              isError: true,
-            });
-            triggerHaptic(gameState.vibrationEnabled, 15);
-          }, 800);
-        }
-        return;
-      } catch (err) {
-        console.warn('Membership check fallback:', err);
-        setCheckingTaskId(null);
-        setFeedbackMessage({
-          id: task.id,
-          text: "⚠️ Obunani tekshirishda xatolik yuz berdi. Qayta urinib ko'ring.",
-          isError: true,
-        });
-        return;
-      }
-    }
-
-    // Standard social task simulation fallback
     setTimeout(() => {
       onUpdateTask(task.id, { isCompleted: true });
       setCheckingTaskId(null);
       setFeedbackMessage({ id: task.id, text: "✅ Vazifa bajarildi!", isError: false });
       soundEffects.playCritTap(gameState.soundEnabled);
       triggerHaptic(gameState.vibrationEnabled, 20);
-    }, 2000);
+    }, 1500);
   };
 
   const handleClaim = (task: TaskItem) => {
@@ -316,21 +383,43 @@ export const TasksView: React.FC<TasksViewProps> = ({
                       <span>Tekshiruv...</span>
                     </button>
                   ) : (
-                    <button
-                      onClick={() => handleStartTask(task)}
-                      className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700/90 border border-slate-700 text-amber-300 text-xs font-bold flex items-center gap-1 active:scale-95 transition-all"
-                    >
-                      <span>
-                        {task.type === 'daily_claim'
-                          ? 'Bonus olish'
-                          : task.type === 'invite'
-                          ? 'Taklif qilish'
-                          : task.type === 'tap_count' || task.type === 'level_reach'
-                          ? "O'ynash"
-                          : 'Bajarish'}
-                      </span>
-                      <ArrowUpRight className="w-3.5 h-3.5" />
-                    </button>
+                    <div className="flex items-center gap-1.5">
+                      {task.targetChatId && openedTaskIds[task.id] && task.actionUrl && (
+                        <button
+                          type="button"
+                          onClick={() => openExternalLink(task.actionUrl!)}
+                          title="Kanalni ochish"
+                          className="p-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 active:scale-95 transition-all"
+                        >
+                          <ArrowUpRight className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                      <button
+                        onClick={() => handleStartTask(task)}
+                        className={`px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1 active:scale-95 transition-all ${
+                          task.targetChatId && openedTaskIds[task.id]
+                            ? 'bg-amber-500 hover:bg-amber-400 text-slate-950 shadow-md shadow-amber-500/20'
+                            : 'bg-slate-800 hover:bg-slate-700/90 border border-slate-700 text-amber-300'
+                        }`}
+                      >
+                        <span>
+                          {task.type === 'daily_claim'
+                            ? 'Bonus olish'
+                            : task.type === 'invite'
+                            ? 'Taklif qilish'
+                            : task.type === 'tap_count' || task.type === 'level_reach'
+                            ? "O'ynash"
+                            : task.targetChatId && openedTaskIds[task.id]
+                            ? 'Tekshirish'
+                            : "Obuna bo'lish"}
+                        </span>
+                        {task.targetChatId && openedTaskIds[task.id] ? (
+                          <RefreshCw className="w-3 h-3" />
+                        ) : (
+                          <ArrowUpRight className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+                    </div>
                   )}
                 </div>
               </div>
@@ -354,10 +443,16 @@ export const TasksView: React.FC<TasksViewProps> = ({
               {/* Telegram Auto-Verification Feedback Alert */}
               {feedbackMessage && feedbackMessage.id === task.id && (
                 <div className={`mt-2.5 pt-2 border-t border-slate-800/80 flex items-center gap-1.5 text-[11px] font-medium ${
-                  feedbackMessage.isError ? 'text-rose-400' : 'text-emerald-400'
+                  feedbackMessage.isError
+                    ? 'text-rose-400'
+                    : feedbackMessage.isInfo
+                    ? 'text-sky-300'
+                    : 'text-emerald-400'
                 }`}>
                   {feedbackMessage.isError ? (
                     <AlertCircle className="w-3.5 h-3.5 shrink-0 text-rose-400" />
+                  ) : feedbackMessage.isInfo ? (
+                    <RefreshCw className="w-3.5 h-3.5 shrink-0 text-sky-400" />
                   ) : (
                     <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-emerald-400" />
                   )}

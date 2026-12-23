@@ -19,9 +19,11 @@ if (!BOT_TOKEN) {
   process.exit(1);
 }
 
+const rawAppUrl = (process.env.APP_URL || '').trim();
+const publicFallbackAppUrl = rawAppUrl && !rawAppUrl.includes('ais-dev-') ? rawAppUrl : '';
 const GAME_URL = (
   process.env.GAME_URL ||
-  process.env.APP_URL ||
+  publicFallbackAppUrl ||
   'https://lenzycoin.vercel.app'
 ).replace(/\/+$/, '');
 const CHANNEL_USERNAME = (process.env.CHANNEL_USERNAME || '@lenzy_coin').trim();

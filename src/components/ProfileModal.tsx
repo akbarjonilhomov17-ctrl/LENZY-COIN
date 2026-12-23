@@ -109,7 +109,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
             <div className="min-w-0">
               <span className="text-[10px] text-slate-400 font-medium block">Telegram ID</span>
               <span className="text-xs font-bold text-slate-200 font-mono truncate block">
-                {gameState.telegramId || '12849204'}
+                {gameState.telegramId || '—'}
               </span>
             </div>
           </div>

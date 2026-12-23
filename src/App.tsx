@@ -91,15 +91,22 @@ export default function App() {
 
     loadOnline();
 
-    // Sync on page close / unload
+    // Sync on page close / minimize (important for mobile Telegram WebView)
     const handleUnload = () => {
       if (latestStateRef.current?.userId) {
         saveUserOnline(latestStateRef.current);
       }
     };
+    const handleVisibility = () => {
+      if (document.visibilityState === 'hidden' && latestStateRef.current?.userId) {
+        saveUserOnline(latestStateRef.current);
+      }
+    };
     window.addEventListener('beforeunload', handleUnload);
+    document.addEventListener('visibilitychange', handleVisibility);
     return () => {
       window.removeEventListener('beforeunload', handleUnload);
+      document.removeEventListener('visibilitychange', handleVisibility);
       if (syncTimeoutRef.current) clearTimeout(syncTimeoutRef.current);
     };
   }, []);
@@ -107,29 +114,32 @@ export default function App() {
   // 1b. Live referral listener (syncs new friend bonuses instantly without losing them on tap saves)
   useEffect(() => {
     if (isInitializing || !gameState.userId) return;
-    const unsubscribe = subscribeToUserReferrals(gameState.userId, ({ referralCount, friendsCount }) => {
-      setGameState((prev) => {
-        if (referralCount > prev.referralCount) {
-          const added = referralCount - prev.referralCount;
-          const bonus = added * 10000;
-          return {
-            ...prev,
-            referralCount,
-            friendsCount: Math.max(prev.friendsCount, friendsCount, referralCount),
-            coins: prev.coins + bonus,
-            totalEarnedCoins: prev.totalEarnedCoins + bonus,
-          };
-        }
-        if (friendsCount !== prev.friendsCount || referralCount !== prev.referralCount) {
-          return {
-            ...prev,
-            referralCount,
-            friendsCount,
-          };
-        }
-        return prev;
-      });
-    });
+    const unsubscribe = subscribeToUserReferrals(
+      gameState.userId,
+      ({ referralCount, friendsCount, coins, totalEarnedCoins }) => {
+        setGameState((prev) => {
+          if (referralCount > prev.referralCount) {
+            const added = referralCount - prev.referralCount;
+            const bonus = added * 10000;
+            return {
+              ...prev,
+              referralCount,
+              friendsCount: Math.max(prev.friendsCount, friendsCount, referralCount),
+              coins: Math.max(prev.coins + bonus, coins),
+              totalEarnedCoins: Math.max(prev.totalEarnedCoins + bonus, totalEarnedCoins),
+            };
+          }
+          if (friendsCount !== prev.friendsCount || referralCount !== prev.referralCount) {
+            return {
+              ...prev,
+              referralCount,
+              friendsCount,
+            };
+          }
+          return prev;
+        });
+      }
+    );
     return unsubscribe;
   }, [isInitializing, gameState.userId]);
 
@@ -334,9 +344,20 @@ export default function App() {
     });
   };
 
-  const unclaimedTasksCount = tasks.filter((t) => 
-    !t.isClaimed && (t.isCompleted || (t.type === 'tap_count' && gameState.totalTapsCount >= (t.requiredCount || 0)))
-  ).length;
+  const unclaimedTasksCount = tasks.filter((t) => {
+    if (t.isClaimed) return false;
+    if (t.isCompleted) return true;
+    if (t.type === 'tap_count' && t.requiredCount) {
+      return gameState.totalTapsCount >= t.requiredCount;
+    }
+    if (t.type === 'invite' && t.requiredCount) {
+      return Math.max(gameState.referralCount || 0, gameState.friendsCount || 0) >= t.requiredCount;
+    }
+    if (t.type === 'level_reach' && t.requiredCount) {
+      return gameState.totalEarnedCoins >= t.requiredCount;
+    }
+    return false;
+  }).length;
 
   return (
     <div className="flex justify-center min-h-screen bg-slate-950 text-slate-100 font-sans antialiased overflow-x-hidden">

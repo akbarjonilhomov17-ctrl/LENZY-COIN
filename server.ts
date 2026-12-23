@@ -13,9 +13,12 @@ const __dirname = path.dirname(__filename);
 // ==============================================================================
 const PORT = Number(process.env.PORT) || 3000;
 const BOT_TOKEN = (process.env.BOT_TOKEN || '').trim();
+const rawAppUrl = (process.env.APP_URL || '').trim();
+const publicFallbackAppUrl =
+  rawAppUrl && !rawAppUrl.includes('ais-dev-') ? rawAppUrl : '';
 const GAME_URL = (
   process.env.GAME_URL ||
-  process.env.APP_URL ||
+  publicFallbackAppUrl ||
   'https://lenzycoin.vercel.app'
 ).replace(/\/+$/, '');
 const CHANNEL_USERNAME = (process.env.CHANNEL_USERNAME || '@lenzy_coin').trim();
@@ -182,13 +185,22 @@ async function sendBannerWithFallback(
 async function checkUserSubscription(
   chatUsername: string,
   userId: number | string
-): Promise<{ isMember: boolean; verified: boolean; description?: string }> {
+): Promise<{ isMember: boolean; verified: boolean; needsBotAdmin?: boolean; description?: string }> {
   const res = await tgCall('getChatMember', {
     chat_id: chatUsername,
     user_id: Number(userId),
   });
   if (!res.ok || !res.result) {
-    return { isMember: false, verified: false, description: res.description };
+    const desc = String(res.description || '');
+    const lower = desc.toLowerCase();
+    const needsBotAdmin =
+      lower.includes('member list is inaccessible') ||
+      lower.includes('bot is not a member') ||
+      lower.includes('chat_admin_required') ||
+      lower.includes('not enough rights') ||
+      lower.includes('chat not found') ||
+      lower.includes('forbidden');
+    return { isMember: false, verified: false, needsBotAdmin, description: desc };
   }
   const status = String(res.result.status || '');
   const valid = ['creator', 'administrator', 'member', 'restricted'].includes(status);
@@ -220,17 +232,29 @@ function getSubCheckKeyboard(userId: number | string, isChannel: boolean, isChat
   return { inline_keyboard: buttons };
 }
 
-function formatSubStatusText(isChannel: boolean, isChat: boolean): string {
-  let text = `🔍 <b>Obunalarni tekshirish natijasi:</b>\n\n`;
-  text += `📢 <b>Rasmiy kanal (${CHANNEL_USERNAME}):</b> ${
-    isChannel ? "✅ A'zo bo'lgansiz (+25,000 tanga)" : "❌ A'zo emassiz"
-  }\n`;
-  text += `💬 <b>Rasmiy guruh (${COMMUNITY_USERNAME}):</b> ${
-    isChat ? "✅ A'zo bo'lgansiz (+15,000 tanga)" : "❌ A'zo emassiz"
-  }\n\n`;
+function formatSubStatusText(
+  ch: { isMember: boolean; verified: boolean; needsBotAdmin?: boolean },
+  gr: { isMember: boolean; verified: boolean; needsBotAdmin?: boolean }
+): string {
+  const chStatus = ch.isMember
+    ? "✅ A'zo bo'lgansiz (+25,000 tanga)"
+    : ch.needsBotAdmin
+    ? "⚠️ Bot kanalda admin emas (tekshirib bo'lmadi)"
+    : "❌ A'zo emassiz";
+  const grStatus = gr.isMember
+    ? "✅ A'zo bo'lgansiz (+15,000 tanga)"
+    : gr.needsBotAdmin
+    ? "⚠️ Bot guruhda admin emas (tekshirib bo'lmadi)"
+    : "❌ A'zo emassiz";
 
-  if (isChannel && isChat) {
+  let text = `🔍 <b>Obunalarni tekshirish natijasi:</b>\n\n`;
+  text += `📢 <b>Rasmiy kanal (${CHANNEL_USERNAME}):</b> ${chStatus}\n`;
+  text += `💬 <b>Rasmiy guruh (${COMMUNITY_USERNAME}):</b> ${grStatus}\n\n`;
+
+  if (ch.isMember && gr.isMember) {
     text += `🎉 <b>Tabriklaymiz!</b> Ikkala rasmiy kanal va guruhga ham a'zo bo'lgansiz!\nO'yinga kirib <b>+40,000 tanga</b> mukofotni oling!`;
+  } else if (ch.needsBotAdmin || gr.needsBotAdmin) {
+    text += `ℹ️ <i>Avtomatik tekshiruv ishlashi uchun bot (@${escapeHtml(cachedBotUsername)}) kanal va guruhda admin bo'lishi kerak. Adminlar: @lenzy_dev, @Real_lenzy</i>`;
   } else {
     text += `💡 <i>Bonuslarni to'liq olish uchun kanal va guruhga a'zo bo'ling, so'ng qayta tekshiring!</i>`;
   }
@@ -383,7 +407,7 @@ async function handleBotMessage(msg: any): Promise<void> {
         checkUserSubscription(CHANNEL_USERNAME, userId),
         checkUserSubscription(COMMUNITY_USERNAME, userId),
       ]);
-      await sendHtmlMessage(chatId, formatSubStatusText(ch.isMember, gr.isMember), {
+      await sendHtmlMessage(chatId, formatSubStatusText(ch, gr), {
         ...getSubCheckKeyboard(userId, ch.isMember, gr.isMember),
       });
       return;
@@ -555,7 +579,7 @@ async function handleCallbackQuery(query: any): Promise<void> {
         checkUserSubscription(COMMUNITY_USERNAME, userId),
       ]);
 
-      const text = formatSubStatusText(ch.isMember, gr.isMember);
+      const text = formatSubStatusText(ch, gr);
       const replyMarkup = getSubCheckKeyboard(userId, ch.isMember, gr.isMember);
 
       if (messageId) {
@@ -582,7 +606,7 @@ async function handleCallbackQuery(query: any): Promise<void> {
   }
 }
 
-async function configureBotProfile(): Promise<void> {
+async function configureBotProfile(): Promise<boolean> {
   const me = await tgCall<{ username?: string; first_name?: string }>('getMe');
   if (me.ok && me.result?.username) {
     cachedBotUsername = me.result.username;
@@ -590,7 +614,7 @@ async function configureBotProfile(): Promise<void> {
     console.log(`🤖 Lenzy Coin bot ulandi: @${cachedBotUsername} (${me.result.first_name || 'Bot'})`);
   } else {
     console.warn('⚠️ getMe xatosi:', me.description);
-    return;
+    return false;
   }
 
   // Clear any stale webhook so long-polling receives updates cleanly (prevents 409 Conflict)
@@ -619,6 +643,7 @@ async function configureBotProfile(): Promise<void> {
       { command: 'admin', description: '🛡 Admin paneli' },
     ],
   });
+  return true;
 }
 
 async function startBotPollingLoop(): Promise<void> {
@@ -628,11 +653,21 @@ async function startBotPollingLoop(): Promise<void> {
   }
 
   pollingRunning = true;
-  await configureBotProfile();
+  let profileConfigured = await configureBotProfile();
 
   let backoffMs = 1000;
 
   while (pollingRunning) {
+    if (!profileConfigured) {
+      profileConfigured = await configureBotProfile();
+      if (!profileConfigured) {
+        await sleep(backoffMs);
+        backoffMs = Math.min(15000, backoffMs * 2);
+        continue;
+      }
+      backoffMs = 1000;
+    }
+
     activePollAbort = new AbortController();
     const res = await tgCall<any[]>(
       'getUpdates',
@@ -650,7 +685,10 @@ async function startBotPollingLoop(): Promise<void> {
     if (!res.ok) {
       botOnline = false;
       const errCode = res.error_code;
-      if (errCode === 409) {
+      if (errCode === 401) {
+        console.error('❌ BOT_TOKEN noto\'g\'ri yoki bekor qilingan (401 Unauthorized).');
+        await sleep(30000);
+      } else if (errCode === 409) {
         console.warn('⚠️ Polling 409 Conflict (boshqa nusxa ishlayapti). 10s dan keyin qayta urinamiz...');
         await sleep(10000);
       } else if (errCode === 429) {
@@ -712,6 +750,64 @@ app.get('/api/bot-info', (_req: Request, res: Response) => {
   });
 });
 
+app.get('/api/bot-diagnostics', async (_req: Request, res: Response) => {
+  if (!BOT_TOKEN) {
+    res.json({
+      botConfigured: false,
+      botOnline: false,
+      gameUrl: GAME_URL,
+      channel: { username: CHANNEL_USERNAME, botIsAdmin: false, status: 'no_token' },
+      community: { username: COMMUNITY_USERNAME, botIsAdmin: false, status: 'no_token' },
+      webhookCleared: false,
+    });
+    return;
+  }
+
+  const [me, wh] = await Promise.all([
+    tgCall<{ id?: number; username?: string }>('getMe'),
+    tgCall<{ url?: string; pending_update_count?: number }>('getWebhookInfo'),
+  ]);
+
+  const botId = me.result?.id;
+  const checkChat = async (chat: string) => {
+    if (!botId) return { username: chat, botIsAdmin: false, status: 'unknown' };
+    const r = await tgCall<{ status?: string }>('getChatMember', {
+      chat_id: chat,
+      user_id: botId,
+    });
+    if (!r.ok || !r.result) {
+      return {
+        username: chat,
+        botIsAdmin: false,
+        status: 'error',
+        detail: r.description || 'unverified',
+      };
+    }
+    const status = String(r.result.status || '');
+    return {
+      username: chat,
+      botIsAdmin: status === 'administrator' || status === 'creator',
+      status,
+    };
+  };
+
+  const [channel, community] = await Promise.all([
+    checkChat(CHANNEL_USERNAME),
+    checkChat(COMMUNITY_USERNAME),
+  ]);
+
+  res.json({
+    botConfigured: true,
+    botOnline,
+    botUsername: me.result?.username || cachedBotUsername,
+    gameUrl: GAME_URL,
+    webhookCleared: !wh.result?.url,
+    pendingUpdates: wh.result?.pending_update_count || 0,
+    channel,
+    community,
+  });
+});
+
 app.post('/api/check-subscription', async (req: Request, res: Response) => {
   const { chatId, telegramId } = (req.body || {}) as {
     chatId?: unknown;
@@ -751,11 +847,22 @@ app.post('/api/check-subscription', async (req: Request, res: Response) => {
 
   const check = await checkUserSubscription(chatId.trim(), tgIdStr);
   if (!check.verified) {
+    const descLower = String(check.description || '').toLowerCase();
+    const invalidUser =
+      descLower.includes('user not found') ||
+      descLower.includes('participant_id_invalid') ||
+      descLower.includes('user_id_invalid');
+
     res.json({
       isMember: false,
       verified: false,
       configured: true,
-      message: "Tekshirib bo'lmadi. Bot kanal/guruhda admin ekanligiga ishonch hosil qiling.",
+      needsBotAdmin: !!check.needsBotAdmin,
+      message: invalidUser
+        ? `Telegram foydalanuvchisi topilmadi. O'yinni @${cachedBotUsername} orqali oching.`
+        : check.needsBotAdmin
+        ? `Bot (${cachedBotUsername ? '@' + cachedBotUsername : 'bot'}) ${chatId.trim()} da admin emas. Adminlar (@lenzy_dev, @Real_lenzy) botni admin qilishlari kerak.`
+        : "Obunani tekshirib bo'lmadi. Birozdan so'ng qayta urinib ko'ring.",
     });
     return;
   }

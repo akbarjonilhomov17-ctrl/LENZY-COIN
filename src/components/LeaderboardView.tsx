@@ -18,21 +18,26 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
   const [loading, setLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [deletingUserId, setDeletingUserId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const latestGameStateRef = React.useRef(gameState);
+  latestGameStateRef.current = gameState;
 
   const isAdmin = isAdminUser(gameState.username);
 
-  // Load online leaderboard from Firestore
+  // Load online leaderboard from Firestore (only on tab/category change or manual refresh)
   const loadLeaderboard = async (cat: LeaderboardCategory, showRefresh = false) => {
     if (showRefresh) setIsRefreshing(true);
     else setLoading(true);
 
     try {
-      // Sync latest local state to Firestore before fetching
-      await saveUserOnline(gameState);
-      const data = await fetchOnlineLeaderboard(cat, gameState);
+      const current = latestGameStateRef.current;
+      if (showRefresh && current.userId) {
+        await saveUserOnline(current);
+      }
+      const data = await fetchOnlineLeaderboard(cat, current);
       setUsers(data);
     } catch (err) {
-      console.error('Failed to load leaderboard:', err);
+      console.warn('Failed to load leaderboard:', err);
     } finally {
       setLoading(false);
       setIsRefreshing(false);
@@ -41,11 +46,13 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
 
   useEffect(() => {
     loadLeaderboard(category);
-  }, [category, gameState.totalEarnedCoins, gameState.totalTapsCount, gameState.referralCount]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [category, gameState.userId]);
 
   const handleTabChange = (newCat: LeaderboardCategory) => {
     if (category === newCat) return;
     setCategory(newCat);
+    setConfirmDeleteId(null);
     soundEffects.playTap(gameState.soundEnabled);
   };
 
@@ -53,17 +60,22 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
     e.stopPropagation();
     if (!isAdmin) return;
 
-    if (!window.confirm(`Rostdan ham "${userToDelete.name}" (${userToDelete.username}) ni reyting va bazadan butunlay o'chirmoqchimisiz?`)) {
+    if (confirmDeleteId !== userToDelete.id) {
+      setConfirmDeleteId(userToDelete.id);
+      setTimeout(() => {
+        setConfirmDeleteId((prev) => (prev === userToDelete.id ? null : prev));
+      }, 4000);
       return;
     }
 
+    setConfirmDeleteId(null);
     setDeletingUserId(userToDelete.id);
     try {
       await adminDeleteUser(userToDelete.id);
       soundEffects.playTap(gameState.soundEnabled);
       await loadLeaderboard(category, true);
     } catch (err) {
-      console.error('Failed to delete user:', err);
+      console.warn('Failed to delete user:', err);
     } finally {
       setDeletingUserId(null);
     }
@@ -441,11 +453,17 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
                       <button
                         onClick={(e) => handleDeleteUser(user, e)}
                         disabled={deletingUserId === user.id}
-                        title="O'yinchini bazadan o'chirish (Admin)"
-                        className="p-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/30 text-rose-400 border border-rose-500/30 transition-all hover:scale-105 active:scale-95 disabled:opacity-50"
+                        title={confirmDeleteId === user.id ? "Tasdiqlash uchun yana bosing" : "O'yinchini bazadan o'chirish (Admin)"}
+                        className={`p-1.5 rounded-lg border transition-all active:scale-95 disabled:opacity-50 flex items-center gap-1 ${
+                          confirmDeleteId === user.id
+                            ? 'bg-rose-600 text-white border-rose-500 text-[10px] font-bold px-2'
+                            : 'bg-rose-500/10 hover:bg-rose-500/30 text-rose-400 border-rose-500/30 hover:scale-105'
+                        }`}
                       >
                         {deletingUserId === user.id ? (
                           <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                        ) : confirmDeleteId === user.id ? (
+                          <span>O&apos;chirish?</span>
                         ) : (
                           <Trash2 className="w-3.5 h-3.5" />
                         )}
