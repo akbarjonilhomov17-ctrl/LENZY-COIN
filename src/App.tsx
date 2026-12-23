@@ -22,6 +22,7 @@ import { OfflineEarningsModal } from './components/OfflineEarningsModal';
 import { ProfileModal } from './components/ProfileModal';
 import { AdminModal } from './components/AdminModal';
 import { Navigation } from './components/Navigation';
+import { ACTIVE_THEME } from './utils/theme';
 
 export default function App() {
   const [gameState, setGameState] = useState<UserGameState>(DEFAULT_USER_STATE);
@@ -336,10 +337,38 @@ export default function App() {
     });
   };
 
-  const handleUpdateProfileState = (updates: Partial<UserGameState>) => {
+  const handleUpdateProfileState = (updates: Partial<UserGameState>, options?: { skipSave?: boolean; resetTasks?: boolean }) => {
     setGameState(prev => {
       const updated = { ...prev, ...updates };
-      saveUserOnline(updated);
+      latestStateRef.current = updated;
+      try {
+        localStorage.setItem('lenzy_user_game_state', JSON.stringify(updated));
+      } catch {}
+      if (!options?.skipSave) {
+        saveUserOnline(updated);
+      }
+      return updated;
+    });
+    if (options?.resetTasks) {
+      const freshTasks = loadTasks().map((t) => ({ ...t, isCompleted: false, isClaimed: false, currentCount: 0 }));
+      saveTasks(freshTasks);
+      setTasks(freshTasks);
+    }
+  };
+
+  // Server already atomically incremented Firestore coins + usedPromoCodes
+  const handlePromoRedeemed = (rewardCoins: number, rewardEnergy = 0) => {
+    setGameState((prev) => {
+      const updated = {
+        ...prev,
+        coins: prev.coins + rewardCoins,
+        totalEarnedCoins: prev.totalEarnedCoins + rewardCoins,
+        energy: rewardEnergy ? Math.min(prev.maxEnergy, prev.energy + rewardEnergy) : prev.energy,
+      };
+      latestStateRef.current = updated;
+      try {
+        localStorage.setItem('lenzy_user_game_state', JSON.stringify(updated));
+      } catch {}
       return updated;
     });
   };
@@ -360,9 +389,29 @@ export default function App() {
   }).length;
 
   return (
-    <div className="flex justify-center min-h-screen bg-slate-950 text-slate-100 font-sans antialiased overflow-x-hidden">
+    <div className="relative flex justify-center min-h-screen bg-[#070605] text-stone-100 font-sans antialiased overflow-x-hidden">
+      {/* Subtle atmospheric desktop backdrop mirroring the active realistic theme */}
+      <img
+        src={ACTIVE_THEME.bgImage}
+        alt=""
+        aria-hidden="true"
+        className="hidden sm:block fixed inset-0 w-full h-full object-cover scale-110 blur-2xl opacity-30 pointer-events-none select-none"
+      />
+      <div className="hidden sm:block fixed inset-0 bg-black/65 pointer-events-none" />
+
       {/* Mobile Shell Container */}
-      <main className="w-full max-w-md min-h-screen flex flex-col bg-gradient-to-b from-slate-950 via-slate-900 to-slate-950 relative border-x border-slate-800/40 shadow-2xl overflow-hidden">
+      <main className="w-full max-w-md min-h-screen flex flex-col bg-[#0b0908] relative border-x border-amber-200/10 shadow-[0_0_80px_rgba(0,0,0,0.85)] overflow-hidden z-10">
+        {/* Realistic Theme Background Layers (swappable via ACTIVE_THEME_ID) */}
+        <div className="absolute inset-0 pointer-events-none select-none z-0 overflow-hidden" aria-hidden="true">
+          <img
+            src={ACTIVE_THEME.bgImage}
+            alt=""
+            className={`w-full h-full ${ACTIVE_THEME.bgImageClass}`}
+          />
+          <div className={`absolute inset-0 ${ACTIVE_THEME.overlayClass}`} />
+          <div className={`absolute inset-0 ${ACTIVE_THEME.vignetteClass}`} />
+        </div>
+
         {/* Telegram App Header */}
         <Header
           gameState={gameState}
@@ -405,6 +454,7 @@ export default function App() {
             gameState={gameState}
             onClaimTask={handleClaimTask}
             onUpdateTask={handleUpdateTask}
+            onPromoRedeemed={handlePromoRedeemed}
             onNavigateTab={(tab) => {
               flushSync();
               setActiveTab(tab);

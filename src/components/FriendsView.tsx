@@ -138,27 +138,27 @@ export const FriendsView: React.FC<FriendsViewProps> = ({ gameState }) => {
     friendCount * 10000 + friends.reduce((sum, f) => sum + Math.floor(f.coinsEarned * 0.1), 0);
 
   return (
-    <div className="flex-1 w-full max-w-md mx-auto px-4 pb-28 pt-2 overflow-y-auto space-y-4 select-none">
+    <div className="relative z-10 flex-1 w-full max-w-md mx-auto px-4 pb-28 pt-2 overflow-y-auto space-y-4 select-none">
       {/* 1. Header Banner */}
-      <div className="bg-gradient-to-br from-slate-900 via-slate-900 to-amber-950/40 border border-slate-800 rounded-3xl p-4 shadow-xl text-center">
+      <div className="bg-gradient-to-br from-black/55 via-stone-950/55 to-amber-950/30 backdrop-blur-md border border-amber-200/15 rounded-3xl p-4 shadow-xl shadow-black/40 text-center">
         <div className="w-12 h-12 rounded-full bg-gradient-to-tr from-amber-500 to-yellow-400 p-0.5 mx-auto mb-2 flex items-center justify-center shadow-lg shadow-amber-500/20">
-          <div className="w-full h-full rounded-full bg-slate-900 flex items-center justify-center">
+          <div className="w-full h-full rounded-full bg-[#0b0908] flex items-center justify-center">
             <Users className="w-6 h-6 text-amber-400" />
           </div>
         </div>
-        <h2 className="text-base font-extrabold text-slate-100">Do&apos;stlarni Taklif Qiling</h2>
-        <p className="text-xs text-slate-400 mt-1 max-w-xs mx-auto">
+        <h2 className="text-base font-extrabold text-stone-100">Do&apos;stlarni Taklif Qiling</h2>
+        <p className="text-xs text-stone-400 mt-1 max-w-xs mx-auto">
           Har bir taklif qilingan yangi do&apos;st uchun +10,000 tanga va uning daromadidan 10% doimiy komissiya oling.
         </p>
 
         {/* Live Stats Row */}
-        <div className="grid grid-cols-2 gap-2 mt-4 pt-3 border-t border-slate-800">
-          <div className="bg-slate-950/60 rounded-xl p-2 border border-slate-800/80">
-            <span className="text-[10px] text-slate-400 font-medium block">Haqiqiy do&apos;stlar</span>
-            <span className="text-sm font-extrabold text-slate-100">{friendCount} ta do&apos;st</span>
+        <div className="grid grid-cols-2 gap-2 mt-4 pt-3 border-t border-amber-200/15">
+          <div className="bg-black/45 rounded-xl p-2 border border-white/10">
+            <span className="text-[10px] text-stone-400 font-medium block">Haqiqiy do&apos;stlar</span>
+            <span className="text-sm font-extrabold text-stone-100">{friendCount} ta do&apos;st</span>
           </div>
-          <div className="bg-slate-950/60 rounded-xl p-2 border border-slate-800/80">
-            <span className="text-[10px] text-slate-400 font-medium block">Ishlab topilgan</span>
+          <div className="bg-black/45 rounded-xl p-2 border border-white/10">
+            <span className="text-[10px] text-stone-400 font-medium block">Ishlab topilgan</span>
             <span className="text-sm font-extrabold text-amber-400">+{formatCoins(totalEarnedFromFriends)}</span>
           </div>
         </div>
@@ -176,7 +176,7 @@ export const FriendsView: React.FC<FriendsViewProps> = ({ gameState }) => {
           <span>Do&apos;stlarga yuborish</span>
         </button>
 
-        <div className="flex items-center gap-2 bg-slate-900/90 border border-slate-800 rounded-2xl p-2 shadow-lg">
+        <div className="flex items-center gap-2 bg-black/52 backdrop-blur-md border border-amber-200/15 rounded-2xl p-2 shadow-lg shadow-black/30">
           <input
             id="friends-ref-link-input"
             type="text"
@@ -204,20 +204,20 @@ export const FriendsView: React.FC<FriendsViewProps> = ({ gameState }) => {
 
       {/* 3. Referral Rewards Cards */}
       <div className="grid grid-cols-2 gap-2.5">
-        <div className="p-3 bg-slate-900/80 border border-slate-800 rounded-2xl flex flex-col justify-between">
+        <div className="p-3 bg-black/48 backdrop-blur-md border border-amber-200/15 rounded-2xl flex flex-col justify-between shadow-md shadow-black/25">
           <div className="flex items-center gap-2 mb-1.5">
             <div className="w-8 h-8 rounded-lg bg-blue-500/10 text-blue-400 flex items-center justify-center border border-blue-500/20">
               <Gift className="w-4 h-4" />
             </div>
-            <span className="text-xs font-bold text-slate-200">Yangi do&apos;st</span>
+            <span className="text-xs font-bold text-stone-200">Yangi do&apos;st</span>
           </div>
           <div>
             <span className="text-sm font-extrabold text-amber-400">+10,000</span>
-            <span className="text-[10px] text-slate-400 block mt-0.5">Sizga va do&apos;stingizga</span>
+            <span className="text-[10px] text-stone-400 block mt-0.5">Sizga va do&apos;stingizga</span>
           </div>
         </div>
 
-        <div className="p-3 bg-slate-900/80 border border-emerald-500/30 rounded-2xl flex flex-col justify-between">
+        <div className="p-3 bg-black/48 backdrop-blur-md border border-emerald-400/25 rounded-2xl flex flex-col justify-between shadow-md shadow-black/25">
           <div className="flex items-center gap-2 mb-1.5">
             <div className="w-8 h-8 rounded-lg bg-emerald-500/10 text-emerald-400 flex items-center justify-center border border-emerald-500/20">
               <TrendingUp className="w-4 h-4" />
@@ -261,10 +261,10 @@ export const FriendsView: React.FC<FriendsViewProps> = ({ gameState }) => {
             <span>Do&apos;stlar ro&apos;yxati yuklanmoqda...</span>
           </div>
         ) : friends.length === 0 ? (
-          <div className="p-6 text-center bg-slate-900/50 border border-slate-800 rounded-2xl">
-            <Users className="w-8 h-8 text-slate-600 mx-auto mb-2" />
-            <p className="text-xs font-semibold text-slate-300">Hozircha taklif qilingan do&apos;st yo&apos;q</p>
-            <p className="text-[11px] text-slate-400 mt-1 max-w-xs mx-auto">
+          <div className="p-6 text-center bg-black/45 backdrop-blur-md border border-amber-200/15 rounded-2xl shadow-md shadow-black/25">
+            <Users className="w-8 h-8 text-stone-500 mx-auto mb-2" />
+            <p className="text-xs font-semibold text-stone-200">Hozircha taklif qilingan do&apos;st yo&apos;q</p>
+            <p className="text-[11px] text-stone-400 mt-1 max-w-xs mx-auto">
               Tugmani bosib havolani do&apos;stlaringizga yuboring. Ular kirishi bilan bu yerda jonli ko&apos;rinadi!
             </p>
           </div>
@@ -273,7 +273,7 @@ export const FriendsView: React.FC<FriendsViewProps> = ({ gameState }) => {
             {friends.map((friend) => (
               <div
                 key={friend.id}
-                className="p-3 bg-slate-900/85 border border-slate-800 rounded-2xl flex items-center justify-between gap-3"
+                className="p-3 bg-black/48 backdrop-blur-md border border-amber-200/15 rounded-2xl flex items-center justify-between gap-3 shadow-md shadow-black/25"
               >
                 <div className="flex items-center gap-3 min-w-0">
                   <div className="w-10 h-10 rounded-full overflow-hidden shrink-0 shadow-md bg-slate-800 flex items-center justify-center">

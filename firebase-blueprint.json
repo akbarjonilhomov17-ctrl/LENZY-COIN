@@ -21,7 +21,8 @@
         "friendsCount": { "type": "number" },
         "createdAt": { "type": "number" },
         "lastActiveTimestamp": { "type": "number" },
-        "isOnline": { "type": "boolean" }
+        "isOnline": { "type": "boolean" },
+        "usedPromoCodes": { "type": "array", "description": "Redeemed promo codes (max 50)" }
       },
       "required": ["userId", "coins", "totalEarnedCoins"]
     }

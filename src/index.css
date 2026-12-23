@@ -2,7 +2,7 @@
 
 @layer base {
   body {
-    @apply bg-slate-950 text-slate-100;
+    @apply bg-[#070605] text-stone-100;
     touch-action: manipulation;
     -webkit-tap-highlight-color: transparent;
     user-select: none;

@@ -1,16 +1,17 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { CheckCircle2, Send, MessageSquare, Twitter, CalendarCheck, Flame, UserPlus, Users, Award, Crown, Sparkles, ArrowUpRight, Check, Loader2, AlertCircle, RefreshCw } from 'lucide-react';
+import { CheckCircle2, Send, MessageSquare, Twitter, CalendarCheck, Flame, UserPlus, Users, Award, Crown, Sparkles, ArrowUpRight, Check, Loader2, AlertCircle, RefreshCw, Ticket } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import { TaskItem, UserGameState } from '../types';
 import { formatNumberWithCommas, formatCoins } from '../utils/storage';
 import { soundEffects, triggerHaptic } from '../utils/audio';
-import { checkTelegramMembership, hasRealTelegramUser } from '../services/userService';
+import { checkTelegramMembership, hasRealTelegramUser, redeemPromoCode } from '../services/userService';
 
 interface TasksViewProps {
   tasks: TaskItem[];
   gameState: UserGameState;
   onClaimTask: (taskId: string, rewardCoins: number, rewardEnergy?: number) => void;
   onUpdateTask: (taskId: string, updates: Partial<TaskItem>) => void;
+  onPromoRedeemed?: (rewardCoins: number, rewardEnergy?: number) => void;
   onNavigateTab?: (tab: 'tap' | 'boosts' | 'tasks' | 'friends' | 'leaderboard') => void;
   onOpenDailyBonus?: () => void;
 }
@@ -20,6 +21,7 @@ export const TasksView: React.FC<TasksViewProps> = ({
   gameState,
   onClaimTask,
   onUpdateTask,
+  onPromoRedeemed,
   onNavigateTab,
   onOpenDailyBonus
 }) => {
@@ -27,8 +29,41 @@ export const TasksView: React.FC<TasksViewProps> = ({
   const [checkingTaskId, setCheckingTaskId] = useState<string | null>(null);
   const [openedTaskIds, setOpenedTaskIds] = useState<Record<string, boolean>>({});
   const [feedbackMessage, setFeedbackMessage] = useState<{ id: string; text: string; isError?: boolean; isInfo?: boolean } | null>(null);
+  const [promoCodeInput, setPromoCodeInput] = useState('');
+  const [promoSubmitting, setPromoSubmitting] = useState(false);
+  const [promoFeedback, setPromoFeedback] = useState<{ text: string; isError?: boolean } | null>(null);
   const tasksRef = useRef<TaskItem[]>(tasks);
   const autoCheckingRef = useRef(false);
+
+  const handleRedeemPromo = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = promoCodeInput.trim();
+    if (!trimmed) {
+      setPromoFeedback({ text: 'Promo kodni kiriting.', isError: true });
+      return;
+    }
+
+    setPromoSubmitting(true);
+    setPromoFeedback(null);
+    try {
+      const result = await redeemPromoCode(trimmed, gameState.userId);
+      if (result.ok) {
+        setPromoCodeInput('');
+        setPromoFeedback({ text: result.message, isError: false });
+        soundEffects.playClaim(gameState.soundEnabled);
+        triggerHaptic(gameState.vibrationEnabled, 30);
+        confetti({ particleCount: 60, spread: 70, origin: { y: 0.55 } });
+        if (onPromoRedeemed) {
+          onPromoRedeemed(result.rewardCoins || 0, result.rewardEnergy || 0);
+        }
+      } else {
+        setPromoFeedback({ text: result.message, isError: true });
+        triggerHaptic(gameState.vibrationEnabled, 15);
+      }
+    } finally {
+      setPromoSubmitting(false);
+    }
+  };
 
   useEffect(() => {
     tasksRef.current = tasks;
@@ -271,11 +306,11 @@ export const TasksView: React.FC<TasksViewProps> = ({
   const totalRewardsAvailable = tasks.filter(t => !t.isClaimed).reduce((sum, t) => sum + t.rewardCoins, 0);
 
   return (
-    <div className="flex-1 w-full max-w-md mx-auto px-4 pb-20 pt-2 overflow-y-auto space-y-4 select-none">
+    <div className="relative z-10 flex-1 w-full max-w-md mx-auto px-4 pb-24 pt-2 overflow-y-auto space-y-4 select-none">
       {/* 1. Header Banner */}
-      <div className="bg-gradient-to-br from-slate-900 via-slate-900 to-indigo-950/40 border border-slate-800 rounded-2xl p-4 shadow-xl text-center">
+      <div className="bg-gradient-to-br from-black/55 via-stone-950/55 to-amber-950/25 backdrop-blur-md border border-amber-200/15 rounded-2xl p-4 shadow-xl shadow-black/40 text-center">
         <div className="w-12 h-12 rounded-full bg-gradient-to-tr from-amber-500 to-yellow-300 p-0.5 mx-auto mb-2 flex items-center justify-center shadow-lg shadow-amber-500/20">
-          <div className="w-full h-full rounded-full bg-slate-900 flex items-center justify-center">
+          <div className="w-full h-full rounded-full bg-[#0b0908] flex items-center justify-center">
             <Sparkles className="w-6 h-6 text-amber-300" />
           </div>
         </div>
@@ -285,8 +320,75 @@ export const TasksView: React.FC<TasksViewProps> = ({
         </p>
       </div>
 
+      {/* 1b. Promo Code Box + Channel Link */}
+      <div className="bg-black/52 backdrop-blur-md border border-amber-400/30 rounded-2xl p-3.5 space-y-2.5 shadow-lg shadow-black/35">
+        <div className="flex items-center gap-2">
+          <div className="w-8 h-8 rounded-xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center shrink-0">
+            <Ticket className="w-4 h-4 text-amber-400" />
+          </div>
+          <div>
+            <h3 className="text-xs font-extrabold text-slate-100">Promo kod</h3>
+            <p className="text-[10px] text-slate-400">Maxsus bonus olish uchun kodni kiriting</p>
+          </div>
+        </div>
+
+        <form onSubmit={handleRedeemPromo} className="flex items-center gap-2">
+          <input
+            id="promo-code-input"
+            type="text"
+            value={promoCodeInput}
+            onChange={(e) => setPromoCodeInput(e.target.value.toUpperCase())}
+            placeholder="Promo kodni kiriting..."
+            maxLength={32}
+            autoComplete="off"
+            autoCapitalize="characters"
+            spellCheck={false}
+            className="flex-1 bg-black/55 border border-white/15 focus:border-amber-400/60 rounded-xl px-3 py-2 text-xs font-bold text-amber-300 placeholder:text-stone-500 outline-none uppercase tracking-wider"
+          />
+          <button
+            id="promo-code-submit-btn"
+            type="submit"
+            disabled={promoSubmitting || !promoCodeInput.trim()}
+            className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-amber-500 to-yellow-400 hover:from-amber-400 hover:to-yellow-300 disabled:opacity-50 text-slate-950 text-xs font-extrabold shrink-0 active:scale-95 transition-all flex items-center gap-1.5"
+          >
+            {promoSubmitting ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <span>Faollashtirish</span>
+            )}
+          </button>
+        </form>
+
+        {promoFeedback && (
+          <div
+            className={`flex items-center gap-1.5 text-[11px] font-semibold ${
+              promoFeedback.isError ? 'text-rose-400' : 'text-emerald-400'
+            }`}
+          >
+            {promoFeedback.isError ? (
+              <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+            ) : (
+              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+            )}
+            <span>{promoFeedback.text}</span>
+          </div>
+        )}
+
+        <button
+          type="button"
+          onClick={() => openExternalLink('https://t.me/lenzycoin')}
+          className="w-full pt-2 border-t border-slate-800/80 flex items-center justify-between text-[11px] text-sky-400 hover:text-sky-300 font-semibold transition-colors"
+        >
+          <span className="flex items-center gap-1.5">
+            <Send className="w-3.5 h-3.5" />
+            <span>Yangi promo kodlar @lenzycoin kanalida</span>
+          </span>
+          <ArrowUpRight className="w-3.5 h-3.5 shrink-0" />
+        </button>
+      </div>
+
       {/* 2. Category Tabs */}
-      <div className="grid grid-cols-3 bg-slate-900/90 p-1 rounded-xl border border-slate-800 gap-1">
+      <div className="grid grid-cols-3 bg-black/50 backdrop-blur-md p-1 rounded-xl border border-amber-200/15 gap-1">
         <button
           onClick={() => setActiveTab('social')}
           className={`py-2 text-xs font-bold rounded-lg transition-all ${
@@ -329,12 +431,12 @@ export const TasksView: React.FC<TasksViewProps> = ({
             <div
               key={task.id}
               id={`task-card-${task.id}`}
-              className={`p-3.5 rounded-2xl border transition-all ${
+              className={`p-3.5 rounded-2xl border backdrop-blur-md transition-all shadow-md shadow-black/25 ${
                 task.isClaimed
-                  ? 'bg-slate-950/40 border-slate-850 opacity-60'
+                  ? 'bg-black/30 border-white/10 opacity-60'
                   : isReadyToClaim
-                  ? 'bg-gradient-to-r from-slate-900 to-amber-950/30 border-amber-500/50 shadow-md shadow-amber-500/10'
-                  : 'bg-slate-900/85 border-slate-800'
+                  ? 'bg-gradient-to-r from-black/60 to-amber-950/35 border-amber-400/45 shadow-md shadow-amber-500/15'
+                  : 'bg-black/48 border-amber-200/15'
               }`}
             >
               <div className="flex items-center justify-between gap-3">

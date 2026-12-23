@@ -10,7 +10,7 @@ from telebot import types
 # ==============================================================================
 # 🎮 LENZY COIN - 24/7 STANDALONE TELEGRAM BOT (Python)
 # Adminlar: @lenzy_dev | @Real_lenzy
-# Kanal: @lenzy_coin | Chat: @lenzy_coin_chat
+# Kanal: @lenzycoin | Chat: @lenzy_coin_chat
 # ==============================================================================
 # O'rnatish: pip install pyTelegramBotAPI
 # Ishga tushirish: BOT_TOKEN="..." python bot.py
@@ -34,7 +34,7 @@ if not BOT_TOKEN:
 _raw_app_url = (os.environ.get("APP_URL") or "").strip()
 _public_app_url = _raw_app_url if (_raw_app_url and "ais-dev-" not in _raw_app_url) else ""
 GAME_URL = (os.environ.get("GAME_URL") or _public_app_url or "https://lenzycoin.vercel.app").rstrip("/")
-CHANNEL_USERNAME = os.environ.get("CHANNEL_USERNAME", "@lenzy_coin").strip()
+CHANNEL_USERNAME = os.environ.get("CHANNEL_USERNAME", "@lenzycoin").strip()
 COMMUNITY_USERNAME = os.environ.get("COMMUNITY_USERNAME", "@lenzy_coin_chat").strip()
 BANNER_URL = "https://images.unsplash.com/photo-1621416894569-0f39ed31d247?w=800&auto=format&fit=crop&q=80"
 

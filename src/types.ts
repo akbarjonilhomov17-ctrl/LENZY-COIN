@@ -47,7 +47,7 @@ export interface TaskItem {
   actionUrl?: string;
   iconName: string;
   type: 'telegram' | 'social' | 'invite' | 'tap_count' | 'level_reach' | 'daily_claim';
-  targetChatId?: string; // e.g. '@lenzy_coin' or '@lenzy_coin_chat' for automatic subscription check
+  targetChatId?: string; // e.g. '@lenzycoin' or '@lenzy_coin_chat' for automatic subscription check
   requiredCount?: number;
   currentCount?: number;
 }
@@ -138,6 +138,7 @@ export interface UserGameState {
   lastActiveTimestamp: number;
   soundEnabled: boolean;
   vibrationEnabled: boolean;
+  usedPromoCodes?: string[];
 }
 
 export interface TelegramUser {

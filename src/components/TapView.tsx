@@ -128,7 +128,7 @@ export const TapView: React.FC<TapViewProps> = ({
 
   return (
     <div 
-      className="flex-1 flex flex-col items-center justify-between px-4 pb-2 w-full max-w-md mx-auto select-none touch-manipulation overflow-hidden"
+      className="relative z-10 flex-1 flex flex-col items-center justify-between px-4 pb-20 w-full max-w-md mx-auto select-none touch-manipulation overflow-hidden"
       onPointerUp={handlePointerUp}
       onPointerLeave={handlePointerUp}
     >
@@ -146,16 +146,16 @@ export const TapView: React.FC<TapViewProps> = ({
         {/* League progression line */}
         <div 
           onClick={onOpenLeagueModal}
-          className="mt-2.5 flex items-center gap-2 px-3 py-1 bg-slate-900/90 hover:bg-slate-800/90 border border-slate-800 rounded-full cursor-pointer transition-all w-4/5 justify-between"
+          className="mt-2.5 flex items-center gap-2 px-3 py-1 bg-black/45 backdrop-blur-md hover:bg-black/60 border border-amber-200/15 rounded-full cursor-pointer transition-all w-4/5 justify-between shadow-md shadow-black/25"
         >
           <div className="flex items-center gap-1.5 min-w-0">
             <span className="text-xs">{currentLeague.icon}</span>
-            <span className="text-[11px] font-semibold text-slate-300 truncate">{currentLeague.nameUz}</span>
+            <span className="text-[11px] font-semibold text-stone-200 truncate">{currentLeague.nameUz}</span>
           </div>
 
           {nextLeague ? (
             <div className="flex items-center gap-2 flex-1 max-w-[130px] ml-2">
-              <div className="w-full bg-slate-800 h-1.5 rounded-full overflow-hidden border border-slate-700/50">
+              <div className="w-full bg-black/50 h-1.5 rounded-full overflow-hidden border border-white/10">
                 <div 
                   className="h-full bg-gradient-to-r from-amber-500 to-yellow-300 rounded-full transition-all duration-300"
                   style={{ width: `${currentLeagueProgress}%` }}
@@ -190,10 +190,10 @@ export const TapView: React.FC<TapViewProps> = ({
       <div className="relative my-auto flex items-center justify-center p-4">
         {/* Ambient Glowing Halo */}
         <div 
-          className={`absolute w-64 h-64 rounded-full blur-3xl transition-all duration-500 pointer-events-none ${
+          className={`absolute w-72 h-72 rounded-full blur-3xl transition-all duration-500 pointer-events-none ${
             isTurboActive 
-              ? 'bg-gradient-to-tr from-rose-600/50 via-amber-500/50 to-orange-500/50 scale-125 animate-pulse'
-              : 'bg-gradient-to-tr from-amber-500/20 via-yellow-400/20 to-cyan-500/10 scale-100'
+              ? 'bg-gradient-to-tr from-rose-600/45 via-amber-500/45 to-orange-500/45 scale-125 animate-pulse'
+              : 'bg-gradient-to-tr from-amber-500/22 via-yellow-300/16 to-amber-700/10 scale-100'
           }`}
         />
 
@@ -259,13 +259,13 @@ export const TapView: React.FC<TapViewProps> = ({
       {/* 3. Energy Bar & Quick Free Boosts Section */}
       <div className="w-full space-y-2 mt-auto">
         {/* Energy bar container */}
-        <div className="bg-slate-900/90 border border-slate-800/80 rounded-2xl p-3 shadow-lg">
+        <div className="bg-black/48 backdrop-blur-md border border-amber-200/15 rounded-2xl p-3 shadow-xl shadow-black/40">
           <div className="flex items-center justify-between text-xs font-semibold mb-1.5">
             <div className="flex items-center gap-1.5 text-amber-400">
               <Zap className="w-4 h-4 fill-amber-400 text-amber-400" />
-              <span className="text-slate-200">Energiya:</span>
-              <span className="font-extrabold text-amber-400 text-sm">{Math.floor(gameState.energy)}</span>
-              <span className="text-slate-500 font-normal">/ {gameState.maxEnergy}</span>
+              <span className="text-stone-200">Energiya:</span>
+              <span className="font-extrabold text-amber-300 text-sm">{Math.floor(gameState.energy)}</span>
+              <span className="text-stone-400 font-normal">/ {gameState.maxEnergy}</span>
             </div>
 
             <div className="text-[11px] text-cyan-400 font-medium flex items-center gap-1">
@@ -274,7 +274,7 @@ export const TapView: React.FC<TapViewProps> = ({
           </div>
 
           {/* Progress bar */}
-          <div className="w-full bg-slate-850 h-3 rounded-full overflow-hidden p-0.5 border border-slate-700/60">
+          <div className="w-full bg-black/55 h-3 rounded-full overflow-hidden p-0.5 border border-white/10">
             <div
               className={`h-full rounded-full transition-all duration-200 ${
                 gameState.energy / gameState.maxEnergy < 0.2
@@ -293,19 +293,19 @@ export const TapView: React.FC<TapViewProps> = ({
             id="quick-full-energy-btn"
             onClick={onActivateFullEnergy}
             disabled={gameState.fullEnergyRemaining <= 0 || gameState.energy >= gameState.maxEnergy}
-            className={`flex items-center justify-between px-3 py-2 rounded-xl border text-left transition-all ${
+            className={`flex items-center justify-between px-3 py-2 rounded-xl border backdrop-blur-md text-left transition-all ${
               gameState.fullEnergyRemaining > 0 && gameState.energy < gameState.maxEnergy
-                ? 'bg-slate-900 hover:bg-slate-800 border-amber-500/40 text-slate-200 active:scale-95'
-                : 'bg-slate-950/60 border-slate-850 text-slate-500 opacity-60 cursor-not-allowed'
+                ? 'bg-black/50 hover:bg-black/65 border-amber-400/35 text-stone-100 active:scale-95 shadow-md shadow-black/30'
+                : 'bg-black/30 border-white/10 text-stone-500 opacity-60 cursor-not-allowed'
             }`}
           >
             <div className="flex items-center gap-2">
-              <div className="w-7 h-7 rounded-lg bg-amber-500/10 flex items-center justify-center text-amber-400 border border-amber-500/20">
+              <div className="w-7 h-7 rounded-lg bg-amber-500/15 flex items-center justify-center text-amber-400 border border-amber-400/25">
                 <Zap className="w-3.5 h-3.5" />
               </div>
               <div className="flex flex-col">
                 <span className="text-[11px] font-bold leading-tight">To&apos;liq quvvat</span>
-                <span className="text-[9px] text-slate-400">{gameState.fullEnergyRemaining}/3 bugun</span>
+                <span className="text-[9px] text-stone-400">{gameState.fullEnergyRemaining}/3 bugun</span>
               </div>
             </div>
             <span className="text-[10px] bg-amber-500/20 text-amber-300 font-bold px-1.5 py-0.5 rounded">TEKIN</span>
@@ -316,10 +316,10 @@ export const TapView: React.FC<TapViewProps> = ({
             id="quick-turbo-tap-btn"
             onClick={onActivateTurboTap}
             disabled={gameState.turboTapRemaining <= 0 || isTurboActive}
-            className={`flex items-center justify-between px-3 py-2 rounded-xl border text-left transition-all ${
+            className={`flex items-center justify-between px-3 py-2 rounded-xl border backdrop-blur-md text-left transition-all ${
               gameState.turboTapRemaining > 0 && !isTurboActive
-                ? 'bg-slate-900 hover:bg-slate-800 border-orange-500/40 text-slate-200 active:scale-95'
-                : 'bg-slate-950/60 border-slate-850 text-slate-500 opacity-60 cursor-not-allowed'
+                ? 'bg-black/50 hover:bg-black/65 border-orange-400/35 text-stone-100 active:scale-95 shadow-md shadow-black/30'
+                : 'bg-black/30 border-white/10 text-stone-500 opacity-60 cursor-not-allowed'
             }`}
           >
             <div className="flex items-center gap-2">

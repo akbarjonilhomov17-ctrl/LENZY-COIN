@@ -146,13 +146,13 @@ export const INITIAL_TASKS: TaskItem[] = [
   {
     id: 'tg_channel',
     category: 'social',
-    titleUz: 'Lenzy Coin Rasmiy Kanaliga a\'zo bo\'ling (@lenzy_coin)',
-    descriptionUz: 'Eng so\'nggi yangiliklar, airdrop va e\'lonlarni kuzatib boring',
+    titleUz: 'Lenzy Coin Rasmiy Kanaliga a\'zo bo\'ling (@lenzycoin)',
+    descriptionUz: 'Eng so\'nggi yangiliklar, airdrop va maxsus kodlarni kuzatib boring',
     rewardCoins: 25000,
     isCompleted: false,
     isClaimed: false,
-    actionUrl: 'https://t.me/lenzy_coin',
-    targetChatId: '@lenzy_coin',
+    actionUrl: 'https://t.me/lenzycoin',
+    targetChatId: '@lenzycoin',
     iconName: 'Send',
     type: 'telegram'
   },

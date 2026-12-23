@@ -15,7 +15,9 @@ import {
   Crown, 
   TrendingUp, 
   Sliders, 
-  RotateCcw
+  RotateCcw,
+  AlertCircle,
+  Radio
 } from 'lucide-react';
 import { UserGameState } from '../types';
 import { 
@@ -25,6 +27,8 @@ import {
   adminBonusToAllUsers,
   adminResetAllUsersStats,
   adminFetchStats,
+  fetchBotDiagnostics,
+  type BotDiagnostics,
   isAdminUser,
   getRandomAvatarBg
 } from '../services/userService';
@@ -35,7 +39,7 @@ interface AdminModalProps {
   isOpen: boolean;
   onClose: () => void;
   currentUserState: UserGameState;
-  onUpdateCurrentUser: (updates: Partial<UserGameState>) => void;
+  onUpdateCurrentUser: (updates: Partial<UserGameState>, options?: { skipSave?: boolean; resetTasks?: boolean }) => void;
 }
 
 export const AdminModal: React.FC<AdminModalProps> = ({
@@ -63,19 +67,27 @@ export const AdminModal: React.FC<AdminModalProps> = ({
   const [bulkBonusAmount, setBulkBonusAmount] = useState('50000');
   const [isSendingBonus, setIsSendingBonus] = useState(false);
   const [isResettingAll, setIsResettingAll] = useState(false);
-  const [actionSuccessMsg, setActionSuccessMsg] = useState<string | null>(null);
+  const [confirmResetAll, setConfirmResetAll] = useState(false);
+  const [confirmResetUserId, setConfirmResetUserId] = useState<string | null>(null);
+  const [confirmDeleteUserId, setConfirmDeleteUserId] = useState<string | null>(null);
+  const [botDiag, setBotDiag] = useState<BotDiagnostics | null>(null);
+  const [toast, setToast] = useState<{ text: string; isError?: boolean } | null>(null);
+  const toastTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const loadData = async () => {
     setLoading(true);
     try {
-      const [allUsers, statsData] = await Promise.all([
+      const [allUsers, statsData, diag] = await Promise.all([
         adminFetchAllUsers(),
-        adminFetchStats()
+        adminFetchStats(),
+        fetchBotDiagnostics(),
       ]);
       setUsers(allUsers);
       setStats(statsData);
+      setBotDiag(diag);
     } catch (err) {
-      console.error('Error loading admin data:', err);
+      console.warn('Error loading admin data:', err);
+      showNotification("Ma'lumotlarni yuklashda xatolik yuz berdi.", true);
     } finally {
       setLoading(false);
     }
@@ -83,13 +95,20 @@ export const AdminModal: React.FC<AdminModalProps> = ({
 
   useEffect(() => {
     if (isOpen && isAdminUser(currentUserState.username)) {
+      setConfirmResetAll(false);
+      setConfirmResetUserId(null);
+      setConfirmDeleteUserId(null);
       loadData();
     }
+    return () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    };
   }, [isOpen, currentUserState.username]);
 
-  const showNotification = (msg: string) => {
-    setActionSuccessMsg(msg);
-    setTimeout(() => setActionSuccessMsg(null), 3500);
+  const showNotification = (text: string, isError = false) => {
+    setToast({ text, isError });
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setToast(null), 4000);
   };
 
   // Give instant boost to current admin user (saves to cloud instantly)
@@ -97,89 +116,108 @@ export const AdminModal: React.FC<AdminModalProps> = ({
     const updated = {
       coins: (currentUserState.coins || 0) + coins,
       totalEarnedCoins: (currentUserState.totalEarnedCoins || 0) + coins,
-      tapPower: Math.max(currentUserState.tapPower, tapPower),
-      maxEnergy: Math.max(currentUserState.maxEnergy, maxEnergy),
-      energy: Math.max(currentUserState.energy, maxEnergy),
+      tapPower: Math.max(currentUserState.tapPower || 1, tapPower),
+      maxEnergy: Math.max(currentUserState.maxEnergy || 1000, maxEnergy),
+      energy: Math.max(currentUserState.energy || 1000, maxEnergy),
     };
-    onUpdateCurrentUser(updated);
-    if (currentUserState.userId) {
-      try {
+    try {
+      if (currentUserState.userId) {
         await adminUpdateUser(currentUserState.userId, updated);
-      } catch (err) {
-        console.error('Failed to sync admin boost to Firestore:', err);
       }
+      onUpdateCurrentUser(updated, { skipSave: true });
+      soundEffects.playUpgrade(currentUserState.soundEnabled);
+      triggerHaptic(currentUserState.vibrationEnabled, 30);
+      showNotification(`Admin hisobiga +${formatCoins(coins)} tanga va quvvat berildi!`);
+      await loadData();
+    } catch (err) {
+      console.warn('Failed to sync admin boost to Firestore:', err);
+      showNotification("Admin boostni bazaga saqlab bo'lmadi.", true);
     }
-    soundEffects.playUpgrade(currentUserState.soundEnabled);
-    triggerHaptic(currentUserState.vibrationEnabled, 30);
-    showNotification(`Admin hisobiga +${formatCoins(coins)} tanga va quvvat berildi!`);
-    loadData();
   };
 
   // Give bonus to ALL users
   const handleSendBonusToAll = async () => {
     const amt = parseInt(bulkBonusAmount, 10);
-    if (!amt || amt <= 0) return;
+    if (!Number.isFinite(amt) || amt <= 0) {
+      showNotification("Musbat tanga miqdorini kiriting.", true);
+      return;
+    }
 
     setIsSendingBonus(true);
     try {
       const count = await adminBonusToAllUsers(amt);
+      if (count <= 0) {
+        showNotification("Bonus tarqatish uchun o'yinchilar topilmadi.", true);
+        return;
+      }
       soundEffects.playClaim(currentUserState.soundEnabled);
       triggerHaptic(currentUserState.vibrationEnabled, 35);
       showNotification(`Barcha ${count} ta o'yinchiga +${formatNumberWithCommas(amt)} tanga yuborildi!`);
-      
-      // Update local state for current user
-      onUpdateCurrentUser({
-        coins: currentUserState.coins + amt,
-        totalEarnedCoins: currentUserState.totalEarnedCoins + amt
-      });
+
+      onUpdateCurrentUser(
+        {
+          coins: (currentUserState.coins || 0) + amt,
+          totalEarnedCoins: (currentUserState.totalEarnedCoins || 0) + amt,
+        },
+        { skipSave: true }
+      );
 
       await loadData();
     } catch (err) {
-      console.error('Error sending bonus to all:', err);
-      showNotification('Bonus tarqatishda xatolik yuz berdi.');
+      console.warn('Error sending bonus to all:', err);
+      showNotification('Bonus tarqatishda xatolik yuz berdi.', true);
     } finally {
       setIsSendingBonus(false);
     }
   };
 
-  // Reset ALL players statistics to 0
+  // Reset ALL players statistics to 0 (inline 2-step confirmation — works in Telegram WebViews)
   const handleResetAllStats = async () => {
-    const confirmed = window.confirm(
-      "⚠️ DIQQAT! Barcha o'yinchilarning statistikasi (tangalar, taplar, darajalar, referallar) 0 ga tushirilsinmi?\n\nBu amal bazadagi barcha foydalanuvchilarni 0 qiladi!"
-    );
-    if (!confirmed) return;
+    if (!confirmResetAll) {
+      setConfirmResetAll(true);
+      return;
+    }
 
+    setConfirmResetAll(false);
     setIsResettingAll(true);
     try {
       const resetCount = await adminResetAllUsersStats();
-      showNotification(`Barcha ${resetCount} ta o'yinchilar statistikasi 0 ga tushirildi!`);
+      showNotification(`Barcha ${resetCount} ta o'yinchining statistikasi 0 ga tushirildi!`);
       soundEffects.playCritTap(currentUserState.soundEnabled);
       triggerHaptic(currentUserState.vibrationEnabled, 50);
 
-      // Reset current user state live
-      onUpdateCurrentUser({
-        coins: 0,
-        totalTappedCoins: 0,
-        totalEarnedCoins: 0,
-        totalTapsCount: 0,
-        referralCount: 0,
-        friendsCount: 0,
-        multitapLevel: 1,
-        energyLimitLevel: 1,
-        rechargingSpeedLevel: 1,
-        autoBotLevel: 0,
-        profitPerHour: 0,
-        tapPower: 1,
-        energy: 1000,
-        maxEnergy: 1000,
-        dailyStreak: 0,
-        lastDailyClaimTimestamp: 0
-      });
+      onUpdateCurrentUser(
+        {
+          coins: 0,
+          totalTappedCoins: 0,
+          totalEarnedCoins: 0,
+          totalTapsCount: 0,
+          referralCount: 0,
+          friendsCount: 0,
+          referredBy: null,
+          usedPromoCodes: [],
+          multitapLevel: 1,
+          energyLimitLevel: 1,
+          rechargingSpeedLevel: 1,
+          autoBotLevel: 0,
+          profitPerHour: 0,
+          tapPower: 1,
+          energy: 1000,
+          maxEnergy: 1000,
+          energyRechargeRate: 1,
+          fullEnergyRemaining: 3,
+          turboTapRemaining: 3,
+          turboActiveUntil: 0,
+          dailyStreak: 0,
+          lastDailyClaimTimestamp: 0,
+        },
+        { skipSave: true, resetTasks: true }
+      );
 
       await loadData();
     } catch (err) {
-      console.error('Error resetting all stats:', err);
-      alert('Statistikalarni 0 ga tushirishda xatolik yuz berdi.');
+      console.warn('Error resetting all stats:', err);
+      showNotification('Statistikalarni 0 ga tushirishda xatolik yuz berdi.', true);
     } finally {
       setIsResettingAll(false);
     }
@@ -202,44 +240,47 @@ export const AdminModal: React.FC<AdminModalProps> = ({
 
     const coinsVal = Math.max(0, parseInt(editCoins, 10) || 0);
     const tapPowerVal = Math.max(1, parseInt(editTapPower, 10) || 1);
-    const energyVal = Math.max(0, parseInt(editEnergy, 10) || 0);
     const maxEnergyVal = Math.max(500, parseInt(editMaxEnergy, 10) || 1000);
+    const energyVal = Math.min(maxEnergyVal, Math.max(0, parseInt(editEnergy, 10) || 0));
     const referralsVal = Math.max(0, parseInt(editReferrals, 10) || 0);
+    const cleanUsername = editUsername.replace(/^@/, '').trim() || editingUser.username;
 
     const updates: Partial<UserGameState> = {
       coins: coinsVal,
-      totalEarnedCoins: Math.max(editingUser.totalEarnedCoins || 0, coinsVal),
+      totalEarnedCoins: coinsVal === 0 ? 0 : coinsVal < (editingUser.coins || 0) ? coinsVal : Math.max(editingUser.totalEarnedCoins || 0, coinsVal),
       tapPower: tapPowerVal,
       energy: energyVal,
       maxEnergy: maxEnergyVal,
       referralCount: referralsVal,
-      username: editUsername.replace(/^@/, '').trim() || editingUser.username
+      friendsCount: referralsVal,
+      username: cleanUsername,
     };
 
     try {
       await adminUpdateUser(editingUser.userId, updates);
-      
-      // If editing current user, update live
+
       if (editingUser.userId === currentUserState.userId) {
-        onUpdateCurrentUser(updates);
+        onUpdateCurrentUser(updates, { skipSave: true });
       }
 
-      showNotification(`@${editingUser.username || editingUser.userId} muvaffaqiyatli yangilandi!`);
+      showNotification(`@${cleanUsername || editingUser.userId} muvaffaqiyatli yangilandi!`);
       soundEffects.playUpgrade(currentUserState.soundEnabled);
       setEditingUser(null);
       await loadData();
     } catch (err) {
-      console.error('Error saving user edit:', err);
-      showNotification("Tahrirlashda xatolik yuz berdi!");
+      console.warn('Error saving user edit:', err);
+      showNotification("Tahrirlashda xatolik yuz berdi!", true);
     }
   };
 
-  // Reset Single User Stats to 0
+  // Reset Single User Stats to 0 (inline 2-step confirmation)
   const handleResetSingleUser = async (user: UserGameState) => {
-    const confirmed = window.confirm(
-      `@${user.username || user.userId} foydalanuvchisining barcha tanga, tap va referallari 0 ga tushirilsinmi?`
-    );
-    if (!confirmed) return;
+    if (confirmResetUserId !== user.userId) {
+      setConfirmResetUserId(user.userId);
+      setConfirmDeleteUserId(null);
+      return;
+    }
+    setConfirmResetUserId(null);
 
     const zeroState: Partial<UserGameState> = {
       coins: 0,
@@ -248,6 +289,8 @@ export const AdminModal: React.FC<AdminModalProps> = ({
       totalTapsCount: 0,
       referralCount: 0,
       friendsCount: 0,
+      referredBy: null,
+      usedPromoCodes: [],
       multitapLevel: 1,
       energyLimitLevel: 1,
       rechargingSpeedLevel: 1,
@@ -256,29 +299,36 @@ export const AdminModal: React.FC<AdminModalProps> = ({
       tapPower: 1,
       energy: 1000,
       maxEnergy: 1000,
+      energyRechargeRate: 1,
+      fullEnergyRemaining: 3,
+      turboTapRemaining: 3,
+      turboActiveUntil: 0,
       dailyStreak: 0,
-      lastDailyClaimTimestamp: 0
+      lastDailyClaimTimestamp: 0,
     };
 
     try {
       await adminUpdateUser(user.userId, zeroState);
       if (user.userId === currentUserState.userId) {
-        onUpdateCurrentUser(zeroState);
+        onUpdateCurrentUser(zeroState, { skipSave: true, resetTasks: true });
       }
       showNotification(`@${user.username || user.userId} statistikasi 0 qilindi!`);
       soundEffects.playCritTap(currentUserState.soundEnabled);
       await loadData();
     } catch (err) {
-      console.error('Error resetting single user:', err);
-      showNotification('Xatolik yuz berdi!');
+      console.warn('Error resetting single user:', err);
+      showNotification('Xatolik yuz berdi!', true);
     }
   };
 
-  // Delete user
+  // Delete user (inline 2-step confirmation)
   const handleDeleteUser = async (user: UserGameState) => {
-    if (!window.confirm(`Rostdan ham @${user.username || user.userId} o'yinchisini bazadan o'chirmoqchimisiz?`)) {
+    if (confirmDeleteUserId !== user.userId) {
+      setConfirmDeleteUserId(user.userId);
+      setConfirmResetUserId(null);
       return;
     }
+    setConfirmDeleteUserId(null);
 
     try {
       await adminDeleteUser(user.userId);
@@ -286,8 +336,8 @@ export const AdminModal: React.FC<AdminModalProps> = ({
       soundEffects.playTap(currentUserState.soundEnabled);
       await loadData();
     } catch (err) {
-      console.error('Error deleting user:', err);
-      showNotification("Foydalanuvchini o'chirishda xatolik yuz berdi.");
+      console.warn('Error deleting user:', err);
+      showNotification("Foydalanuvchini o'chirishda xatolik yuz berdi.", true);
     }
   };
 
@@ -336,10 +386,20 @@ export const AdminModal: React.FC<AdminModalProps> = ({
         </div>
 
         {/* Action Notification Toast */}
-        {actionSuccessMsg && (
-          <div className="bg-emerald-500/20 border-y border-emerald-500/40 px-4 py-2 text-xs text-emerald-300 font-bold flex items-center gap-2 animate-in fade-in">
-            <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
-            <span>{actionSuccessMsg}</span>
+        {toast && (
+          <div
+            className={`border-y px-4 py-2 text-xs font-bold flex items-center gap-2 animate-in fade-in ${
+              toast.isError
+                ? 'bg-rose-500/20 border-rose-500/40 text-rose-300'
+                : 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300'
+            }`}
+          >
+            {toast.isError ? (
+              <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
+            ) : (
+              <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
+            )}
+            <span>{toast.text}</span>
           </div>
         )}
 
@@ -453,6 +513,35 @@ export const AdminModal: React.FC<AdminModalProps> = ({
             </div>
           </div>
 
+          {/* Bot & Channel Admin Diagnostics */}
+          {botDiag && (
+            <div className="bg-slate-950/80 border border-slate-800 rounded-2xl p-3 space-y-1.5 text-[11px]">
+              <div className="flex items-center justify-between">
+                <span className="flex items-center gap-1.5 font-bold text-slate-200">
+                  <Radio className={`w-3.5 h-3.5 ${botDiag.botOnline ? 'text-emerald-400' : 'text-rose-400'}`} />
+                  Bot holati: @{botDiag.botUsername || 'lenzycoin_bot'}
+                </span>
+                <span className={botDiag.botOnline ? 'text-emerald-400 font-bold' : 'text-rose-400 font-bold'}>
+                  {botDiag.botOnline ? 'Onlayn' : 'Oflayn'}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-1.5 text-[10px]">
+                <div className="bg-slate-900/90 border border-slate-800 rounded-lg px-2 py-1 flex items-center justify-between">
+                  <span className="text-slate-400 truncate">{botDiag.channel.username}</span>
+                  <span className={botDiag.channel.botIsAdmin ? 'text-emerald-400 font-bold' : 'text-amber-400 font-bold'}>
+                    {botDiag.channel.botIsAdmin ? 'Admin' : 'Admin emas'}
+                  </span>
+                </div>
+                <div className="bg-slate-900/90 border border-slate-800 rounded-lg px-2 py-1 flex items-center justify-between">
+                  <span className="text-slate-400 truncate">{botDiag.community.username}</span>
+                  <span className={botDiag.community.botIsAdmin ? 'text-emerald-400 font-bold' : 'text-amber-400 font-bold'}>
+                    {botDiag.community.botIsAdmin ? 'Admin' : 'Admin emas'}
+                  </span>
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* Danger Zone: Reset All Players Statistics */}
           <div className="bg-rose-950/30 border border-rose-800/40 rounded-2xl p-3">
             <div className="flex items-center justify-between mb-2">
@@ -467,18 +556,37 @@ export const AdminModal: React.FC<AdminModalProps> = ({
             <p className="text-[11px] text-slate-400 mb-2.5">
               Barcha o&apos;yinchilarning tangalari, taplari, referallari va darajalarini 0 ga tushiradi (profil o&apos;chirilmaydi).
             </p>
-            <button
-              onClick={handleResetAllStats}
-              disabled={isResettingAll}
-              className="w-full py-2.5 px-3 rounded-xl bg-gradient-to-r from-rose-600 to-red-700 hover:from-rose-500 hover:to-red-600 text-white text-xs font-extrabold flex items-center justify-center gap-2 shadow active:scale-98 transition-all disabled:opacity-50"
-            >
-              {isResettingAll ? (
-                <RefreshCw className="w-4 h-4 animate-spin" />
-              ) : (
-                <Trash2 className="w-4 h-4" />
-              )}
-              <span>Barcha O&apos;yinchilar Statistikasini 0 Qilish</span>
-            </button>
+            {confirmResetAll ? (
+              <div className="flex gap-2">
+                <button
+                  onClick={() => setConfirmResetAll(false)}
+                  className="flex-1 py-2 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold"
+                >
+                  Bekor qilish
+                </button>
+                <button
+                  onClick={handleResetAllStats}
+                  disabled={isResettingAll}
+                  className="flex-1 py-2 px-3 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 shadow disabled:opacity-50"
+                >
+                  {isResettingAll ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Trash2 className="w-4 h-4" />}
+                  <span>Ha, 0 qilish!</span>
+                </button>
+              </div>
+            ) : (
+              <button
+                onClick={handleResetAllStats}
+                disabled={isResettingAll}
+                className="w-full py-2.5 px-3 rounded-xl bg-gradient-to-r from-rose-600 to-red-700 hover:from-rose-500 hover:to-red-600 text-white text-xs font-extrabold flex items-center justify-center gap-2 shadow active:scale-98 transition-all disabled:opacity-50"
+              >
+                {isResettingAll ? (
+                  <RefreshCw className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Trash2 className="w-4 h-4" />
+                )}
+                <span>Barcha O&apos;yinchilar Statistikasini 0 Qilish</span>
+              </button>
+            )}
           </div>
 
           {/* Registered Players List & Controls */}
@@ -591,23 +699,39 @@ export const AdminModal: React.FC<AdminModalProps> = ({
                             <Edit3 className="w-3.5 h-3.5" />
                           </button>
 
-                          {/* Quick 0 qilish button */}
+                          {/* Quick 0 qilish button (inline 2-step confirm) */}
                           <button
                             onClick={() => handleResetSingleUser(user)}
-                            className="p-1.5 rounded-lg bg-slate-800 hover:bg-amber-950/40 text-amber-400 border border-slate-700 hover:border-amber-500/40"
-                            title="Statistikasini 0 ga tushirish"
+                            className={`p-1.5 rounded-lg border text-[10px] font-bold transition-all ${
+                              confirmResetUserId === user.userId
+                                ? 'bg-amber-500 text-slate-950 border-amber-400 px-2'
+                                : 'bg-slate-800 hover:bg-amber-950/40 text-amber-400 border-slate-700 hover:border-amber-500/40'
+                            }`}
+                            title={confirmResetUserId === user.userId ? "Tasdiqlash uchun yana bosing" : "Statistikasini 0 ga tushirish"}
                           >
-                            <RotateCcw className="w-3.5 h-3.5" />
+                            {confirmResetUserId === user.userId ? (
+                              <span>0?</span>
+                            ) : (
+                              <RotateCcw className="w-3.5 h-3.5" />
+                            )}
                           </button>
                           
-                          {/* Delete button */}
+                          {/* Delete button (inline 2-step confirm) */}
                           {!isCurrent && (
                             <button
                               onClick={() => handleDeleteUser(user)}
-                              className="p-1.5 rounded-lg bg-rose-950/40 hover:bg-rose-900/60 text-rose-400 border border-rose-800/40"
-                              title="Bazadan butunlay o'chirish"
+                              className={`p-1.5 rounded-lg border text-[10px] font-bold transition-all ${
+                                confirmDeleteUserId === user.userId
+                                  ? 'bg-rose-600 text-white border-rose-500 px-2'
+                                  : 'bg-rose-950/40 hover:bg-rose-900/60 text-rose-400 border-rose-800/40'
+                              }`}
+                              title={confirmDeleteUserId === user.userId ? "Tasdiqlash uchun yana bosing" : "Bazadan butunlay o'chirish"}
                             >
-                              <Trash2 className="w-3.5 h-3.5" />
+                              {confirmDeleteUserId === user.userId ? (
+                                <span>O&apos;chirish?</span>
+                              ) : (
+                                <Trash2 className="w-3.5 h-3.5" />
+                              )}
                             </button>
                           )}
                         </div>

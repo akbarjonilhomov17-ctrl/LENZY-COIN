@@ -132,7 +132,7 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
   };
 
   return (
-    <div className="flex-1 w-full max-w-md mx-auto px-4 pb-28 pt-2 overflow-y-auto space-y-4 select-none">
+    <div className="relative z-10 flex-1 w-full max-w-md mx-auto px-4 pb-32 pt-2 overflow-y-auto space-y-4 select-none">
       {/* 1. Header with Trophy */}
       <div className="text-center py-1">
         <div className="inline-flex p-2.5 rounded-2xl bg-gradient-to-tr from-amber-500/20 to-yellow-500/20 border border-amber-500/30 text-amber-400 mb-1.5 shadow-lg shadow-amber-500/10">
@@ -145,7 +145,7 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
       </div>
 
       {/* 2. Category Switcher 3 Tabs: Tangalar, Bosishlar, Do'stlar */}
-      <div className="grid grid-cols-3 gap-1.5 bg-slate-900/90 p-1.5 rounded-2xl border border-slate-800">
+      <div className="grid grid-cols-3 gap-1.5 bg-black/50 backdrop-blur-md p-1.5 rounded-2xl border border-amber-200/15">
         <button
           onClick={() => handleTabChange('coins')}
           className={`py-2 px-1.5 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 transition-all ${
@@ -192,14 +192,14 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="O'yinchini qidirish..."
-            className="w-full bg-slate-900/90 border border-slate-800 rounded-xl pl-9 pr-3 py-2 text-xs text-slate-200 outline-none focus:border-amber-500/50"
+            className="w-full bg-black/50 backdrop-blur-md border border-amber-200/15 rounded-xl pl-9 pr-3 py-2 text-xs text-stone-100 placeholder:text-stone-500 outline-none focus:border-amber-400/50"
           />
         </div>
 
         <button
           onClick={() => loadLeaderboard(category, true)}
           disabled={isRefreshing}
-          className="p-2.5 rounded-xl bg-slate-900 border border-slate-800 text-slate-300 hover:text-amber-400 transition-colors shrink-0"
+          className="p-2.5 rounded-xl bg-black/50 backdrop-blur-md border border-amber-200/15 text-stone-300 hover:text-amber-400 transition-colors shrink-0"
           title="Reytingni yangilash"
         >
           <RefreshCw className={`w-4 h-4 ${isRefreshing ? 'animate-spin text-amber-400' : ''}`} />
@@ -361,18 +361,18 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
           {/* 5. Full Real Leaderboard List (No Bots) */}
           <div className="space-y-1.5">
             {filteredUsers.length === 0 ? (
-              <div className="p-6 text-center bg-slate-900/50 border border-slate-800 rounded-2xl">
-                <Users className="w-8 h-8 text-slate-600 mx-auto mb-2" />
-                <p className="text-xs text-slate-400">Hech qanday o&apos;yinchi topilmadi.</p>
+              <div className="p-6 text-center bg-black/45 backdrop-blur-md border border-amber-200/15 rounded-2xl">
+                <Users className="w-8 h-8 text-stone-500 mx-auto mb-2" />
+                <p className="text-xs text-stone-400">Hech qanday o&apos;yinchi topilmadi.</p>
               </div>
             ) : (
               filteredUsers.map((user) => (
                 <div
                   key={user.id}
-                  className={`p-2.5 rounded-xl border flex items-center justify-between gap-2.5 transition-all ${
+                  className={`p-2.5 rounded-xl border backdrop-blur-md flex items-center justify-between gap-2.5 transition-all shadow-md shadow-black/25 ${
                     user.isCurrentUser
-                      ? 'bg-amber-950/40 border-amber-500/60 shadow-lg shadow-amber-500/10'
-                      : 'bg-slate-900/80 border-slate-800 hover:border-slate-700'
+                      ? 'bg-amber-950/45 border-amber-400/55 shadow-lg shadow-amber-500/15'
+                      : 'bg-black/48 border-amber-200/15 hover:border-amber-200/30'
                   }`}
                 >
                   <div className="flex items-center gap-2.5 min-w-0">
@@ -479,7 +479,7 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
 
       {/* Sticky Bottom Bar for Current User's Live Position */}
       <div className="fixed bottom-14 left-0 right-0 max-w-md mx-auto px-4 pointer-events-none z-30">
-        <div className="bg-slate-950/95 border-2 border-amber-500/80 rounded-2xl p-2.5 px-4 flex items-center justify-between shadow-2xl backdrop-blur-md pointer-events-auto">
+        <div className="bg-[#0b0908]/85 border-2 border-amber-400/70 rounded-2xl p-2.5 px-4 flex items-center justify-between shadow-2xl backdrop-blur-xl pointer-events-auto">
           <div className="flex items-center gap-2.5">
             <div className="w-7 h-7 rounded-full bg-amber-500 text-slate-950 font-black text-xs flex items-center justify-center shadow">
               #{currentUserInList.rank}

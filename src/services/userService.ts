@@ -18,6 +18,9 @@ import { db } from '../lib/firebase';
 import { UserGameState, TelegramUser, LeaderboardUser, FriendItem, LeaderboardCategory } from '../types';
 
 const USER_ID_KEY = 'lenzy_user_unique_id';
+const REF_CLAIMED_KEY = 'lenzy_ref_claimed';
+const SEASON_RESET_ID = 'season_reset_2026_12_23_v2';
+const SEASON_RESET_KEY = 'lenzy_season_reset_id';
 
 enum OperationType {
   CREATE = 'create',
@@ -413,9 +416,28 @@ export function sanitizeForFirestore<T extends Record<string, any>>(obj: T): Rec
  * Initialize user from Firebase Firestore or create initial document
  */
 export async function initializeUserOnline(): Promise<{ state: UserGameState; offlineCoins: number; offlineSeconds: number }> {
+  // One-time cleanup of pre-reset local caches so everyone truly starts from 0
+  if (typeof window !== 'undefined') {
+    try {
+      if (localStorage.getItem(SEASON_RESET_KEY) !== SEASON_RESET_ID) {
+        localStorage.removeItem('lenzy_user_game_state');
+        localStorage.removeItem('lenzy_coin_game_state_v1');
+        localStorage.removeItem('lenzy_coin_tasks_v1');
+        localStorage.removeItem('lenzy_coin_friends_v1');
+        localStorage.removeItem('lenzy_pending_ref');
+        localStorage.removeItem(REF_CLAIMED_KEY);
+        localStorage.setItem(SEASON_RESET_KEY, SEASON_RESET_ID);
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }
+
   const { user: tgUser } = getTelegramData();
   const userId = getOrCreateUserId(tgUser);
-  const refCode = getReferralCode();
+  const alreadyClaimedLocally =
+    typeof window !== 'undefined' && localStorage.getItem(REF_CLAIMED_KEY) === '1';
+  const refCode = alreadyClaimedLocally ? null : getReferralCode();
 
   const userDocRef = doc(db, 'users', userId);
 
@@ -443,6 +465,16 @@ export async function initializeUserOnline(): Promise<{ state: UserGameState; of
 
     if (snap.exists()) {
       const data = snap.data();
+
+      // Existing user has already entered/played before: NEVER grant a referral bonus
+      if (typeof window !== 'undefined') {
+        try {
+          localStorage.removeItem('lenzy_pending_ref');
+          localStorage.setItem(REF_CLAIMED_KEY, '1');
+        } catch {
+          // Ignore storage errors
+        }
+      }
       
       // Update with latest real Telegram details if present
       const finalUsername = tgUsername || (data.username && data.username !== 'LenzyUser' && data.username !== 'LenzyPlayer' ? data.username : `user_${userId.slice(-5)}`);
@@ -586,6 +618,7 @@ export async function initializeUserOnline(): Promise<{ state: UserGameState; of
       if (awardedReferral) {
         if (typeof window !== 'undefined') {
           localStorage.removeItem('lenzy_pending_ref');
+          localStorage.setItem(REF_CLAIMED_KEY, '1');
         }
         // Fire-and-forget Telegram notification to the inviter
         if (inviterTelegramId && /^\d{4,20}$/.test(inviterTelegramId)) {
@@ -599,6 +632,10 @@ export async function initializeUserOnline(): Promise<{ state: UserGameState; of
             }),
           }).catch(() => {});
         }
+      } else if (typeof window !== 'undefined') {
+        // Mark user as initialized so future visits cannot retroactively claim referrals
+        localStorage.removeItem('lenzy_pending_ref');
+        localStorage.setItem(REF_CLAIMED_KEY, '1');
       }
     }
   } catch (error) {
@@ -1066,6 +1103,8 @@ export async function adminResetAllUsersStats(): Promise<number> {
           totalTapsCount: 0,
           referralCount: 0,
           friendsCount: 0,
+          referredBy: null,
+          usedPromoCodes: [],
           multitapLevel: 1,
           energyLimitLevel: 1,
           rechargingSpeedLevel: 1,
@@ -1090,9 +1129,13 @@ export async function adminResetAllUsersStats(): Promise<number> {
 
     await Promise.all(promises);
 
-    // Also clear cached local storage state so it updates to fresh state
+    // Clear cached local state so the current device also starts fresh from 0
     try {
       localStorage.removeItem('lenzy_user_game_state');
+      localStorage.removeItem('lenzy_coin_game_state_v1');
+      localStorage.removeItem('lenzy_coin_tasks_v1');
+      localStorage.removeItem('lenzy_pending_ref');
+      localStorage.removeItem(REF_CLAIMED_KEY);
     } catch {}
 
     return count;
@@ -1161,4 +1204,68 @@ export async function checkTelegramMembership(
     message: "Serverga ulanib bo'lmadi. Qayta urinib ko'ring.",
   };
 }
+
+/**
+ * Redeems a promo code via the backend server (keeps codes hidden from client bundle).
+ */
+export async function redeemPromoCode(
+  code: string,
+  userId: string
+): Promise<{ ok: boolean; rewardCoins?: number; rewardEnergy?: number; message: string }> {
+  const cleanCode = code.trim().toUpperCase();
+  if (!cleanCode) {
+    return { ok: false, message: "Promo kodni kiriting." };
+  }
+  if (!userId) {
+    return { ok: false, message: "Avval o'yinga kiring va qayta urinib ko'ring." };
+  }
+
+  try {
+    const res = await fetch('/api/promo/redeem', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: cleanCode, userId }),
+    });
+    const data = await res.json();
+    if (res.ok && data.ok) {
+      return {
+        ok: true,
+        rewardCoins: Number(data.rewardCoins) || 0,
+        rewardEnergy: Number(data.rewardEnergy) || 0,
+        message: data.message || "Promo kod faollashtirildi!",
+      };
+    }
+    return {
+      ok: false,
+      message: data.message || "Noto'g'ri promo kod.",
+    };
+  } catch {
+    return {
+      ok: false,
+      message: "Server bilan aloqa uzildi. Qayta urinib ko'ring.",
+    };
+  }
+}
+
+export interface BotDiagnostics {
+  botConfigured: boolean;
+  botOnline: boolean;
+  botUsername?: string;
+  gameUrl?: string;
+  webhookCleared: boolean;
+  pendingUpdates?: number;
+  channel: { username: string; botIsAdmin: boolean; status: string; detail?: string };
+  community: { username: string; botIsAdmin: boolean; status: string; detail?: string };
+}
+
+export async function fetchBotDiagnostics(): Promise<BotDiagnostics | null> {
+  try {
+    const res = await fetch('/api/bot-diagnostics');
+    if (!res.ok) return null;
+    return (await res.json()) as BotDiagnostics;
+  } catch {
+    return null;
+  }
+}
+
 

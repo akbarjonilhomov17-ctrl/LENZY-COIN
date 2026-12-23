@@ -13,7 +13,10 @@ service cloud.firestore {
         && (!('lastName' in data) || data.lastName == null || (data.lastName is string && data.lastName.size() <= 100))
         && (!('coins' in data) || (data.coins is number && data.coins >= 0))
         && (!('totalEarnedCoins' in data) || (data.totalEarnedCoins is number && data.totalEarnedCoins >= 0))
-        && (!('referralCount' in data) || (data.referralCount is number && data.referralCount >= 0));
+        && (!('referralCount' in data) || (data.referralCount is number && data.referralCount >= 0))
+        && (!('friendsCount' in data) || (data.friendsCount is number && data.friendsCount >= 0))
+        && (!('referredBy' in data) || data.referredBy == null || (data.referredBy is string && data.referredBy.size() <= 64))
+        && (!('usedPromoCodes' in data) || (data.usedPromoCodes is list && data.usedPromoCodes.size() <= 50));
     }
 
     match /users/{userId} {

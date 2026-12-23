@@ -2,7 +2,7 @@
  * ==============================================================================
  * 🎮 LENZY COIN - 24/7 STANDALONE TELEGRAM BOT (Node.js ESM, Zero Extra Deps)
  * Adminlar: @lenzy_dev | @Real_lenzy
- * Kanal: @lenzy_coin | Chat: @lenzy_coin_chat
+ * Kanal: @lenzycoin | Chat: @lenzy_coin_chat
  * ==============================================================================
  * Ishga tushirish:
  *   BOT_TOKEN="..." GAME_URL="https://..." node bot.js
@@ -26,7 +26,7 @@ const GAME_URL = (
   publicFallbackAppUrl ||
   'https://lenzycoin.vercel.app'
 ).replace(/\/+$/, '');
-const CHANNEL_USERNAME = (process.env.CHANNEL_USERNAME || '@lenzy_coin').trim();
+const CHANNEL_USERNAME = (process.env.CHANNEL_USERNAME || '@lenzycoin').trim();
 const COMMUNITY_USERNAME = (process.env.COMMUNITY_USERNAME || '@lenzy_coin_chat').trim();
 const BANNER_URL =
   'https://images.unsplash.com/photo-1621416894569-0f39ed31d247?w=800&auto=format&fit=crop&q=80';

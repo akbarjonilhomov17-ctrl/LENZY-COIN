@@ -64,9 +64,9 @@ export const BoostsView: React.FC<BoostsViewProps> = ({
   const isTurboActive = gameState.turboActiveUntil > Date.now();
 
   return (
-    <div className="flex-1 w-full max-w-md mx-auto px-4 pb-20 pt-2 overflow-y-auto space-y-4 select-none">
+    <div className="relative z-10 flex-1 w-full max-w-md mx-auto px-4 pb-24 pt-2 overflow-y-auto space-y-4 select-none">
       {/* 1. Header with Coins Balance */}
-      <div className="text-center py-2 bg-gradient-to-b from-slate-900/90 to-slate-950/90 border border-slate-800/80 rounded-2xl p-4 shadow-xl">
+      <div className="text-center py-2 bg-black/50 backdrop-blur-md border border-amber-200/15 rounded-2xl p-4 shadow-xl shadow-black/40">
         <span className="text-xs text-slate-400 font-medium">Mavjud Balans</span>
         <div className="flex items-center justify-center gap-2 mt-1">
           <span className="text-3xl font-extrabold text-transparent bg-clip-text bg-gradient-to-r from-amber-300 via-yellow-200 to-amber-400">
@@ -103,10 +103,10 @@ export const BoostsView: React.FC<BoostsViewProps> = ({
             id="boosts-full-energy-card"
             onClick={onActivateFullEnergy}
             disabled={gameState.fullEnergyRemaining <= 0 || gameState.energy >= gameState.maxEnergy}
-            className={`p-3.5 rounded-2xl border text-left flex flex-col justify-between relative overflow-hidden transition-all ${
+            className={`p-3.5 rounded-2xl border backdrop-blur-md text-left flex flex-col justify-between relative overflow-hidden transition-all ${
               gameState.fullEnergyRemaining > 0 && gameState.energy < gameState.maxEnergy
-                ? 'bg-gradient-to-br from-slate-900 via-slate-900 to-amber-950/40 border-amber-500/40 hover:border-amber-400 active:scale-98'
-                : 'bg-slate-900/40 border-slate-800 text-slate-500 opacity-60 cursor-not-allowed'
+                ? 'bg-gradient-to-br from-black/55 via-stone-950/55 to-amber-950/40 border-amber-400/35 hover:border-amber-300/60 active:scale-98 shadow-lg shadow-black/30'
+                : 'bg-black/30 border-white/10 text-stone-500 opacity-60 cursor-not-allowed'
             }`}
           >
             <div className="flex items-center justify-between mb-2">
@@ -128,10 +128,10 @@ export const BoostsView: React.FC<BoostsViewProps> = ({
             id="boosts-turbo-tap-card"
             onClick={onActivateTurboTap}
             disabled={gameState.turboTapRemaining <= 0 || isTurboActive}
-            className={`p-3.5 rounded-2xl border text-left flex flex-col justify-between relative overflow-hidden transition-all ${
+            className={`p-3.5 rounded-2xl border backdrop-blur-md text-left flex flex-col justify-between relative overflow-hidden transition-all ${
               gameState.turboTapRemaining > 0 && !isTurboActive
-                ? 'bg-gradient-to-br from-slate-900 via-slate-900 to-orange-950/40 border-orange-500/40 hover:border-orange-400 active:scale-98'
-                : 'bg-slate-900/40 border-slate-800 text-slate-500 opacity-60 cursor-not-allowed'
+                ? 'bg-gradient-to-br from-black/55 via-stone-950/55 to-orange-950/40 border-orange-400/35 hover:border-orange-300/60 active:scale-98 shadow-lg shadow-black/30'
+                : 'bg-black/30 border-white/10 text-stone-500 opacity-60 cursor-not-allowed'
             }`}
           >
             <div className="flex items-center justify-between mb-2">
@@ -180,10 +180,10 @@ export const BoostsView: React.FC<BoostsViewProps> = ({
               <div
                 key={boost.id}
                 id={`boost-item-${boost.id}`}
-                className="bg-slate-900/85 border border-slate-800 hover:border-slate-700/90 rounded-2xl p-3.5 flex items-center justify-between gap-3 transition-all"
+                className="bg-black/50 backdrop-blur-md border border-amber-200/15 hover:border-amber-300/30 rounded-2xl p-3.5 flex items-center justify-between gap-3 transition-all shadow-md shadow-black/30"
               >
                 <div className="flex items-center gap-3">
-                  <div className="w-11 h-11 rounded-xl bg-slate-800/80 border border-slate-700/60 flex items-center justify-center shrink-0">
+                  <div className="w-11 h-11 rounded-xl bg-black/50 border border-white/10 flex items-center justify-center shrink-0">
                     {renderIcon()}
                   </div>
 

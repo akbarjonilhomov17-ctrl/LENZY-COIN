@@ -21,10 +21,46 @@ const GAME_URL = (
   publicFallbackAppUrl ||
   'https://lenzycoin.vercel.app'
 ).replace(/\/+$/, '');
-const CHANNEL_USERNAME = (process.env.CHANNEL_USERNAME || '@lenzy_coin').trim();
+const CHANNEL_USERNAME = (process.env.CHANNEL_USERNAME || '@lenzycoin').trim();
 const COMMUNITY_USERNAME = (process.env.COMMUNITY_USERNAME || '@lenzy_coin_chat').trim();
 const BANNER_URL =
   'https://images.unsplash.com/photo-1621416894569-0f39ed31d247?w=800&auto=format&fit=crop&q=80';
+
+// Load public Firebase client config for Firestore REST integration (no secrets)
+interface FirebaseAppletConfig {
+  projectId?: string;
+  apiKey?: string;
+  firestoreDatabaseId?: string;
+}
+let firebaseCfg: FirebaseAppletConfig = {};
+try {
+  const cfgPath = path.join(__dirname, 'firebase-applet-config.json');
+  if (fs.existsSync(cfgPath)) {
+    firebaseCfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as FirebaseAppletConfig;
+  }
+} catch (err) {
+  console.warn('Could not read firebase-applet-config.json:', err);
+}
+const FS_PROJECT_ID = firebaseCfg.projectId || '';
+const FS_DB_ID = firebaseCfg.firestoreDatabaseId || '(default)';
+const FS_API_KEY = firebaseCfg.apiKey || '';
+const FS_BASE_URL = FS_PROJECT_ID
+  ? `https://firestore.googleapis.com/v1/projects/${FS_PROJECT_ID}/databases/${FS_DB_ID}/documents`
+  : '';
+const FS_DOC_PREFIX = FS_PROJECT_ID
+  ? `projects/${FS_PROJECT_ID}/databases/${FS_DB_ID}/documents`
+  : '';
+
+// Server-side promo codes (NEVER expose these names in frontend or bot messages)
+const PROMO_CODES: Record<string, { active: boolean; rewardCoins: number; rewardEnergy?: number }> = {
+  UZBEK: { active: true, rewardCoins: 10000 },
+  LENZY: { active: true, rewardCoins: 10000 },
+  ADMIN: { active: true, rewardCoins: 10000 },
+  DOOM: { active: true, rewardCoins: 10000 },
+  CHRISTMAS: { active: false, rewardCoins: 10000 },
+};
+
+const promoAttempts = new Map<string, { count: number; windowStart: number }>();
 
 // Official Bot Admins (case-insensitive check)
 const BOT_ADMINS = ['lenzy_dev', 'Real_lenzy'];
@@ -33,7 +69,7 @@ const BOT_ADMINS_LOWER = BOT_ADMINS.map((u) => u.toLowerCase());
 const ALLOWED_SUB_CHATS = new Set([
   CHANNEL_USERNAME.toLowerCase(),
   COMMUNITY_USERNAME.toLowerCase(),
-  '@lenzy_coin',
+  '@lenzycoin',
   '@lenzy_coin_chat',
 ]);
 
@@ -79,6 +115,244 @@ function sleep(ms: number): Promise<void> {
 
 function buildShareUrl(link: string, text: string): string {
   return `https://t.me/share/url?url=${encodeURIComponent(link)}&text=${encodeURIComponent(text)}`;
+}
+
+// ==============================================================================
+// FIRESTORE REST HELPERS (For Bot Referral System & Server-Side Promo Codes)
+// ==============================================================================
+function fsGetNumber(field: any): number {
+  if (!field) return 0;
+  if (field.integerValue !== undefined) return Number(field.integerValue) || 0;
+  if (field.doubleValue !== undefined) return Number(field.doubleValue) || 0;
+  return 0;
+}
+
+function fsGetStringArray(field: any): string[] {
+  const vals = field?.arrayValue?.values;
+  if (!Array.isArray(vals)) return [];
+  return vals
+    .map((v: any) => (typeof v?.stringValue === 'string' ? v.stringValue : ''))
+    .filter(Boolean);
+}
+
+async function fsGetUser(docId: string): Promise<{ exists: boolean; fields: Record<string, any> } | null> {
+  if (!FS_BASE_URL || !/^[a-zA-Z0-9_-]{3,64}$/.test(docId)) return null;
+  try {
+    const res = await fetch(`${FS_BASE_URL}/users/${encodeURIComponent(docId)}?key=${encodeURIComponent(FS_API_KEY)}`);
+    if (res.status === 404) return { exists: false, fields: {} };
+    if (!res.ok) return null;
+    const data = await res.json();
+    return { exists: true, fields: data.fields || {} };
+  } catch {
+    return null;
+  }
+}
+
+async function fsCountReferrals(docId: string): Promise<number> {
+  if (!FS_BASE_URL || !docId) return 0;
+  try {
+    const res = await fetch(`${FS_BASE_URL}:runQuery?key=${encodeURIComponent(FS_API_KEY)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        structuredQuery: {
+          from: [{ collectionId: 'users' }],
+          where: {
+            fieldFilter: {
+              field: { fieldPath: 'referredBy' },
+              op: 'EQUAL',
+              value: { stringValue: docId },
+            },
+          },
+          select: { fields: [{ fieldPath: 'userId' }] },
+          limit: 500,
+        },
+      }),
+    });
+    if (!res.ok) return 0;
+    const rows = await res.json();
+    return Array.isArray(rows) ? rows.filter((r: any) => r.document).length : 0;
+  } catch {
+    return 0;
+  }
+}
+
+async function fsResolveReferrerId(rawCode: string): Promise<{ docId: string; telegramId: string | null } | null> {
+  if (!FS_BASE_URL || !rawCode) return null;
+  const clean = rawCode.replace(/^ref_/, '').trim();
+  if (!clean || !/^[a-zA-Z0-9_@-]{2,64}$/.test(clean)) return null;
+
+  const candidates = [clean];
+  if (/^\d+$/.test(clean)) candidates.push(`tg_${clean}`);
+
+  for (const id of candidates) {
+    if (!/^[a-zA-Z0-9_-]{3,64}$/.test(id)) continue;
+    const user = await fsGetUser(id);
+    if (user?.exists) {
+      const tg = user.fields.telegramId?.stringValue || (id.startsWith('tg_') ? id.slice(3) : null);
+      return { docId: id, telegramId: tg };
+    }
+  }
+
+  // Fallback query by telegramId or username
+  try {
+    const cleanUser = clean.replace(/^@/, '').toLowerCase();
+    for (const [fieldPath, val] of [
+      ['telegramId', clean],
+      ['username', cleanUser],
+    ] as const) {
+      const res = await fetch(`${FS_BASE_URL}:runQuery?key=${encodeURIComponent(FS_API_KEY)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          structuredQuery: {
+            from: [{ collectionId: 'users' }],
+            where: {
+              fieldFilter: {
+                field: { fieldPath },
+                op: 'EQUAL',
+                value: { stringValue: val },
+              },
+            },
+            limit: 1,
+          },
+        }),
+      });
+      if (!res.ok) continue;
+      const rows = await res.json();
+      const doc = Array.isArray(rows) ? rows.find((r: any) => r.document)?.document : null;
+      if (doc?.name) {
+        const docId = String(doc.name).split('/').pop() || '';
+        const tg = doc.fields?.telegramId?.stringValue || (docId.startsWith('tg_') ? docId.slice(3) : null);
+        return { docId, telegramId: tg };
+      }
+    }
+  } catch {
+    // Ignore lookup error
+  }
+  return null;
+}
+
+const AVATAR_BG_COLORS = [
+  'bg-amber-600',
+  'bg-blue-600',
+  'bg-emerald-600',
+  'bg-purple-600',
+  'bg-rose-600',
+  'bg-cyan-600',
+  'bg-indigo-600',
+  'bg-orange-600',
+];
+
+function pickAvatarBg(seed: string): string {
+  let hash = 0;
+  for (let i = 0; i < seed.length; i++) {
+    hash = seed.charCodeAt(i) + ((hash << 5) - hash);
+  }
+  return AVATAR_BG_COLORS[Math.abs(hash) % AVATAR_BG_COLORS.length];
+}
+
+/**
+ * Atomically registers a brand-new bot user with a 1-time referral bonus.
+ * Returns { status: 'credited' | 'already_exists' | 'no_referrer' | 'error', inviterTelegramId? }
+ */
+async function fsRegisterBotReferral(
+  tgUser: { id: number; first_name?: string; last_name?: string; username?: string },
+  rawRef: string
+): Promise<{ status: 'credited' | 'already_exists' | 'no_referrer' | 'error'; inviterTelegramId?: string | null }> {
+  if (!FS_BASE_URL || !FS_DOC_PREFIX) return { status: 'error' };
+  const newUserId = `tg_${tgUser.id}`;
+
+  const existing = await fsGetUser(newUserId);
+  if (existing?.exists) {
+    return { status: 'already_exists' };
+  }
+
+  const resolved = await fsResolveReferrerId(rawRef);
+  if (!resolved || resolved.docId === newUserId) {
+    return { status: 'no_referrer' };
+  }
+
+  const now = Date.now();
+  const firstName = (tgUser.first_name || 'Player').slice(0, 100);
+  const lastName = (tgUser.last_name || '').slice(0, 100);
+  const username = (tgUser.username || firstName.toLowerCase().replace(/[^a-z0-9_]/g, '') || `user_${String(tgUser.id).slice(-5)}`).slice(0, 64);
+
+  try {
+    const commitRes = await fetch(`${FS_BASE_URL}:commit?key=${encodeURIComponent(FS_API_KEY)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        writes: [
+          {
+            currentDocument: { exists: false },
+            update: {
+              name: `${FS_DOC_PREFIX}/users/${newUserId}`,
+              fields: {
+                userId: { stringValue: newUserId },
+                telegramId: { stringValue: String(tgUser.id) },
+                username: { stringValue: username },
+                firstName: { stringValue: firstName },
+                lastName: { stringValue: lastName },
+                photoUrl: { nullValue: null },
+                avatarBg: { stringValue: pickAvatarBg(firstName || username) },
+                referredBy: { stringValue: resolved.docId },
+                referralCount: { integerValue: '0' },
+                friendsCount: { integerValue: '0' },
+                coins: { integerValue: '10000' },
+                totalTappedCoins: { integerValue: '0' },
+                totalEarnedCoins: { integerValue: '10000' },
+                energy: { integerValue: '1000' },
+                maxEnergy: { integerValue: '1000' },
+                energyRechargeRate: { integerValue: '1' },
+                tapPower: { integerValue: '1' },
+                profitPerHour: { integerValue: '0' },
+                multitapLevel: { integerValue: '1' },
+                energyLimitLevel: { integerValue: '1' },
+                rechargingSpeedLevel: { integerValue: '1' },
+                autoBotLevel: { integerValue: '0' },
+                fullEnergyRemaining: { integerValue: '3' },
+                turboTapRemaining: { integerValue: '3' },
+                turboActiveUntil: { integerValue: '0' },
+                dailyStreak: { integerValue: '0' },
+                lastDailyClaimTimestamp: { integerValue: '0' },
+                totalTapsCount: { integerValue: '0' },
+                lastActiveTimestamp: { integerValue: String(now) },
+                createdAt: { integerValue: String(now) },
+                isOnline: { booleanValue: true },
+                soundEnabled: { booleanValue: true },
+                vibrationEnabled: { booleanValue: true },
+                usedPromoCodes: { arrayValue: { values: [] } },
+              },
+            },
+          },
+          {
+            currentDocument: { exists: true },
+            transform: {
+              document: `${FS_DOC_PREFIX}/users/${resolved.docId}`,
+              fieldTransforms: [
+                { fieldPath: 'referralCount', increment: { integerValue: '1' } },
+                { fieldPath: 'friendsCount', increment: { integerValue: '1' } },
+                { fieldPath: 'coins', increment: { integerValue: '10000' } },
+                { fieldPath: 'totalEarnedCoins', increment: { integerValue: '10000' } },
+              ],
+            },
+          },
+        ],
+      }),
+    });
+
+    if (commitRes.ok) {
+      return { status: 'credited', inviterTelegramId: resolved.telegramId };
+    }
+    const errText = await commitRes.text();
+    if (errText.toLowerCase().includes('already exists') || commitRes.status === 409) {
+      return { status: 'already_exists' };
+    }
+    return { status: 'error' };
+  } catch {
+    return { status: 'error' };
+  }
 }
 
 // ==============================================================================
@@ -302,19 +576,54 @@ async function handleBotMessage(msg: any): Promise<void> {
         cleanRef !== `tg_${userId}`;
 
       if (isValidRef) {
+        const refResult = await fsRegisterBotReferral(msg.from, cleanRef);
         const refGameUrl = buildGameUrlWithRef(cleanRef);
+
+        if (refResult.status === 'already_exists') {
+          const existingWelcomeText =
+            `👋 <b>Assalomu alaykum, ${safeName}!</b>\n\n` +
+            `ℹ️ <b>Siz avval ham Lenzy Coin o'yiniga kirgansiz.</b>\n` +
+            `Referal bonusi faqat <b>yangi o'yinchilarga</b> va <b>1 martadan</b> beriladi.\n\n` +
+            `📢 <b>Rasmiy Kanal:</b> ${CHANNEL_USERNAME}\n` +
+            `👑 <b>Adminlar:</b> @lenzy_dev | @Real_lenzy\n\n` +
+            `👇 <b>O'yinni davom ettirish uchun bosing:</b>`;
+
+          const keyboard = {
+            inline_keyboard: [
+              [{ text: "🎮 O'yinga kirish (Play)", web_app: { url: GAME_URL } }],
+              [{ text: "👥 Do'stlarga yuborish", url: shareUrl }],
+              [
+                { text: `📢 Kanal`, url: `https://t.me/${CHANNEL_USERNAME.replace(/^@/, '')}` },
+                { text: `💬 Chat`, url: `https://t.me/${COMMUNITY_USERNAME.replace(/^@/, '')}` },
+              ],
+            ],
+          };
+          await sendBannerWithFallback(chatId, existingWelcomeText, keyboard);
+          return;
+        }
+
+        const bonusCredited = refResult.status === 'credited';
         const welcomeRefText =
           `👋 <b>Assalomu alaykum, ${safeName}!</b>\n\n` +
           `🎁 <b>Siz do'stingiz taklifi orqali keldingiz!</b>\n\n` +
           `🪙 <b>Lenzy Coin</b> — Telegramdagi eng qiziqarli va daromadli Web3 kliker o'yini!\n\n` +
-          `⚡ Quyidagi tugmani bosib o'yinga kiring va <b>+10,000 tanga</b> start bonusini oling! Do'stingizga ham <b>+10,000 tanga</b> beriladi.\n\n` +
+          (bonusCredited
+            ? `✅ <b>+10,000 tanga</b> start bonusi balansingizga qo'shildi! Do'stingizga ham <b>+10,000 tanga</b> berildi.\n\n`
+            : `⚡ Quyidagi tugmani bosib o'yinga kiring va <b>+10,000 tanga</b> start bonusini oling!\n\n`) +
           `📢 <b>Rasmiy Kanal:</b> ${CHANNEL_USERNAME}\n` +
           `👑 <b>Adminlar:</b> @lenzy_dev | @Real_lenzy\n\n` +
           `👇 <b>O'yinni boshlash uchun bosing:</b>`;
 
         const keyboard = {
           inline_keyboard: [
-            [{ text: "🎮 O'yinni boshlash (+10,000 tanga) 🎁", web_app: { url: refGameUrl } }],
+            [
+              {
+                text: bonusCredited
+                  ? "🎮 O'yinni boshlash (+10,000 olindi) 🎁"
+                  : "🎮 O'yinni boshlash (+10,000 tanga) 🎁",
+                web_app: { url: bonusCredited ? GAME_URL : refGameUrl },
+              },
+            ],
             [{ text: "👥 Do'stlarga yuborish", url: shareUrl }],
             [
               { text: `📢 Kanal`, url: `https://t.me/${CHANNEL_USERNAME.replace(/^@/, '')}` },
@@ -323,18 +632,23 @@ async function handleBotMessage(msg: any): Promise<void> {
           ],
         };
 
-        // Notify inviter asynchronously (only once per friend pair)
-        const inviterId = cleanRef.replace(/^tg_/, '').trim();
-        if (/^\d{4,20}$/.test(inviterId) && inviterId !== String(userId)) {
-          const notifyKey = `start:${inviterId}:${userId}`;
+        // Notify inviter ONLY when a brand-new user was actually credited
+        const inviterId = refResult.inviterTelegramId || '';
+        if (bonusCredited && /^\d{4,20}$/.test(inviterId) && inviterId !== String(userId)) {
+          const notifyKey = `credited:${inviterId}:${userId}`;
           if (!notifiedFriendKeys.has(notifyKey)) {
             if (notifiedFriendKeys.size > 5000) notifiedFriendKeys.clear();
             notifiedFriendKeys.add(notifyKey);
             sendHtmlMessage(
               inviterId,
-              `🎉 <b>Yangi do'st taklif havolangiz orqali kirdi!</b>\n\n` +
-                `👤 <b>${safeName}</b> botga qo'shildi.\n` +
-                `🪙 O'yinni boshlashi bilan balansingizga <b>+10,000 tanga</b> qo'shiladi!`
+              `🎉 <b>Tabriklaymiz! Yangi do'stingiz taklif havolangiz orqali qo'shildi!</b>\n\n` +
+                `👤 <b>${safeName}</b> birinchi marta o'yinga kirdi.\n` +
+                `🪙 Balansingizga <b>+10,000 tanga</b> qo'shildi + 10% doimiy komissiya faollashtirildi!`,
+              {
+                inline_keyboard: [
+                  [{ text: "🎮 O'yinni ochish", web_app: { url: GAME_URL } }],
+                ],
+              }
             ).catch(() => {});
           }
         }
@@ -387,9 +701,21 @@ async function handleBotMessage(msg: any): Promise<void> {
     }
 
     if (command === 'ref') {
+      const userDocId = `tg_${userId}`;
+      const [userDoc, liveRefs] = await Promise.all([
+        fsGetUser(userDocId),
+        fsCountReferrals(userDocId),
+      ]);
+      const docRefCount = userDoc?.exists ? fsGetNumber(userDoc.fields.referralCount) : 0;
+      const totalRefs = Math.max(docRefCount, liveRefs);
+      const earnedFromRefs = totalRefs * 10000;
+
       const refText =
         `👥 <b>Do'stlarni taklif qilish tizimi</b>\n\n` +
-        `🎁 Har bir taklif qilingan do'st uchun sizga va do'stingizga <b>+10,000 tanga</b> hamda uning daromadidan <b>10% doimiy komissiya</b> beriladi!\n\n` +
+        `🎁 Har bir <b>yangi</b> do'st uchun (faqat avval o'ynamagan va 1 martadan) sizga va do'stingizga <b>+10,000 tanga</b> + 10% doimiy komissiya beriladi!\n\n` +
+        `📊 <b>Sizning natijalaringiz:</b>\n` +
+        `• Taklif qilingan do'stlar: <b>${totalRefs} ta</b>\n` +
+        `• Referal bonusi: <b>+${earnedFromRefs.toLocaleString('uz-UZ')} tanga</b>\n\n` +
         `🔗 <b>Sizning referal havolangiz:</b>\n<code>${escapeHtml(myRefLink)}</code>\n\n` +
         `<i>Pastdagi tugmani bosing — havolani yuborish oynasi avtomatik ochiladi:</i>`;
 
@@ -471,12 +797,23 @@ async function handleBotMessage(msg: any): Promise<void> {
     }
 
     if (command === 'stats') {
+      const userDocId = `tg_${userId}`;
+      const [userDoc, liveRefs] = await Promise.all([
+        fsGetUser(userDocId),
+        fsCountReferrals(userDocId),
+      ]);
+      const docRefCount = userDoc?.exists ? fsGetNumber(userDoc.fields.referralCount) : 0;
+      const totalRefs = Math.max(docRefCount, liveRefs);
+      const userCoins = userDoc?.exists ? fsGetNumber(userDoc.fields.coins) : 0;
+
       await sendHtmlMessage(
         chatId,
         `📊 <b>Lenzy Coin Holati:</b>\n\n` +
           `• 🟢 Bot holati: <b>24/7 Onlayn</b>\n` +
           `• ⏱ Ish vaqti: <b>${formatUptime(serverStartedAt)}</b>\n` +
           `• 🆔 Telegram ID: <code>${userId}</code>\n` +
+          `• 🪙 Tangalaringiz: <b>${userCoins.toLocaleString('uz-UZ')}</b>\n` +
+          `• 👥 Referallar: <b>${totalRefs} ta</b>\n` +
           `• 🔗 Referal havola:\n<code>${escapeHtml(myRefLink)}</code>`,
         {
           inline_keyboard: [
@@ -875,6 +1212,114 @@ app.post('/api/check-subscription', async (req: Request, res: Response) => {
       ? "✅ Obuna tasdiqlandi! Mukofotni oling."
       : "⚠️ Siz hali a'zo bo'lmadingiz! Obuna bo'lib qayta tekshiring.",
   });
+});
+
+app.post('/api/promo/redeem', async (req: Request, res: Response) => {
+  const { code, userId } = (req.body || {}) as {
+    code?: unknown;
+    userId?: unknown;
+  };
+
+  const cleanUserId = String(userId || '').trim();
+  const cleanCode = String(code || '').trim().toUpperCase();
+
+  if (!/^[a-zA-Z0-9_-]{3,64}$/.test(cleanUserId)) {
+    res.status(400).json({ ok: false, message: "Foydalanuvchi aniqlanmadi. Sahifani yangilab qayta urining." });
+    return;
+  }
+
+  if (!cleanCode || cleanCode.length > 32 || !/^[A-Z0-9_-]+$/.test(cleanCode)) {
+    res.status(400).json({ ok: false, message: "Noto'g'ri promo kod." });
+    return;
+  }
+
+  // Simple per-user rate limiting (max 10 attempts per minute)
+  const now = Date.now();
+  const bucket = promoAttempts.get(cleanUserId);
+  if (!bucket || now - bucket.windowStart > 60_000) {
+    if (promoAttempts.size > 5000) promoAttempts.clear();
+    promoAttempts.set(cleanUserId, { count: 1, windowStart: now });
+  } else {
+    if (bucket.count >= 10) {
+      res.status(429).json({ ok: false, message: "Juda ko'p urinish. 1 daqiqadan so'ng qayta urinib ko'ring." });
+      return;
+    }
+    bucket.count += 1;
+  }
+
+  const promo = Object.prototype.hasOwnProperty.call(PROMO_CODES, cleanCode)
+    ? PROMO_CODES[cleanCode]
+    : undefined;
+
+  if (!promo) {
+    res.status(404).json({ ok: false, message: "Noto'g'ri promo kod." });
+    return;
+  }
+
+  if (!promo.active) {
+    res.status(403).json({ ok: false, message: "Bu promo kod hozircha faol emas." });
+    return;
+  }
+
+  if (!FS_BASE_URL || !FS_DOC_PREFIX) {
+    res.status(500).json({ ok: false, message: "Server bazasi sozlanmagan." });
+    return;
+  }
+
+  const userDoc = await fsGetUser(cleanUserId);
+  if (!userDoc || !userDoc.exists) {
+    res.status(404).json({ ok: false, message: "Avval o'yinga kiring va qayta urinib ko'ring." });
+    return;
+  }
+
+  const alreadyUsed = fsGetStringArray(userDoc.fields.usedPromoCodes);
+  if (alreadyUsed.includes(cleanCode)) {
+    res.status(409).json({ ok: false, message: "Siz bu promo koddan allaqachon foydalangansiz." });
+    return;
+  }
+
+  const rewardCoins = promo.rewardCoins;
+  const rewardEnergy = promo.rewardEnergy || 0;
+
+  try {
+    const commitRes = await fetch(`${FS_BASE_URL}:commit?key=${encodeURIComponent(FS_API_KEY)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        writes: [
+          {
+            currentDocument: { exists: true },
+            transform: {
+              document: `${FS_DOC_PREFIX}/users/${cleanUserId}`,
+              fieldTransforms: [
+                { fieldPath: 'coins', increment: { integerValue: String(rewardCoins) } },
+                { fieldPath: 'totalEarnedCoins', increment: { integerValue: String(rewardCoins) } },
+                {
+                  fieldPath: 'usedPromoCodes',
+                  appendMissingElements: { values: [{ stringValue: cleanCode }] },
+                },
+              ],
+            },
+          },
+        ],
+      }),
+    });
+
+    if (!commitRes.ok) {
+      res.status(500).json({ ok: false, message: "Promo kodni faollashtirishda xatolik yuz berdi." });
+      return;
+    }
+
+    res.json({
+      ok: true,
+      rewardCoins,
+      rewardEnergy,
+      code: cleanCode,
+      message: `🎉 Promo kod qabul qilindi! +${rewardCoins.toLocaleString('uz-UZ')} tanga qo'shildi.`,
+    });
+  } catch {
+    res.status(500).json({ ok: false, message: "Server bilan aloqa uzildi. Qayta urinib ko'ring." });
+  }
 });
 
 app.post('/api/referral/notify', async (req: Request, res: Response) => {
