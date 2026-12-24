@@ -17,7 +17,9 @@ import {
   Sliders, 
   RotateCcw,
   AlertCircle,
-  Radio
+  Radio,
+  Megaphone,
+  Send
 } from 'lucide-react';
 import { UserGameState } from '../types';
 import { 
@@ -28,6 +30,7 @@ import {
   adminResetAllUsersStats,
   adminFetchStats,
   fetchBotDiagnostics,
+  sendAdminBroadcast,
   type BotDiagnostics,
   isAdminUser,
   getRandomAvatarBg
@@ -71,8 +74,41 @@ export const AdminModal: React.FC<AdminModalProps> = ({
   const [confirmResetUserId, setConfirmResetUserId] = useState<string | null>(null);
   const [confirmDeleteUserId, setConfirmDeleteUserId] = useState<string | null>(null);
   const [botDiag, setBotDiag] = useState<BotDiagnostics | null>(null);
+  const [broadcastText, setBroadcastText] = useState('');
+  const [isBroadcasting, setIsBroadcasting] = useState(false);
+  const [confirmBroadcast, setConfirmBroadcast] = useState(false);
+  const [broadcastReport, setBroadcastReport] = useState<string | null>(null);
   const [toast, setToast] = useState<{ text: string; isError?: boolean } | null>(null);
   const toastTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const handleSendBroadcast = async () => {
+    const trimmed = broadcastText.trim();
+    if (!trimmed) {
+      showNotification("E'lon matnini kiriting.", true);
+      return;
+    }
+    if (!confirmBroadcast) {
+      setConfirmBroadcast(true);
+      return;
+    }
+    setConfirmBroadcast(false);
+    setIsBroadcasting(true);
+    setBroadcastReport(null);
+    try {
+      const res = await sendAdminBroadcast(currentUserState.username || '', trimmed);
+      if (res.ok) {
+        setBroadcastText('');
+        setBroadcastReport(res.message);
+        showNotification(res.message);
+        soundEffects.playClaim(currentUserState.soundEnabled);
+        triggerHaptic(currentUserState.vibrationEnabled, 30);
+      } else {
+        showNotification(res.message, true);
+      }
+    } finally {
+      setIsBroadcasting(false);
+    }
+  };
 
   const loadData = async () => {
     setLoading(true);
@@ -515,15 +551,33 @@ export const AdminModal: React.FC<AdminModalProps> = ({
 
           {/* Bot & Channel Admin Diagnostics */}
           {botDiag && (
-            <div className="bg-slate-950/80 border border-slate-800 rounded-2xl p-3 space-y-1.5 text-[11px]">
-              <div className="flex items-center justify-between">
-                <span className="flex items-center gap-1.5 font-bold text-slate-200">
-                  <Radio className={`w-3.5 h-3.5 ${botDiag.botOnline ? 'text-emerald-400' : 'text-rose-400'}`} />
+            <div className="bg-slate-950/80 border border-slate-800 rounded-2xl p-3 space-y-2 text-[11px]">
+              <div className="flex items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5 font-bold text-slate-200 truncate">
+                  <Radio className={`w-3.5 h-3.5 shrink-0 ${botDiag.botOnline ? 'text-emerald-400' : 'text-rose-400'}`} />
                   Bot holati: @{botDiag.botUsername || 'lenzycoin_bot'}
                 </span>
-                <span className={botDiag.botOnline ? 'text-emerald-400 font-bold' : 'text-rose-400 font-bold'}>
-                  {botDiag.botOnline ? 'Onlayn' : 'Oflayn'}
-                </span>
+                <div className="flex items-center gap-2 shrink-0">
+                  <span className={botDiag.botOnline ? 'text-emerald-400 font-bold' : 'text-rose-400 font-bold'}>
+                    {botDiag.botOnline ? 'Onlayn' : 'Oflayn'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const fresh = await fetchBotDiagnostics();
+                      setBotDiag(fresh);
+                      showNotification(
+                        fresh.channel.botIsAdmin && fresh.community.botIsAdmin
+                          ? 'Bot ikkala kanal va chatda ham Admin!'
+                          : 'Kanal/chat holati yangilandi.'
+                      );
+                    }}
+                    className="p-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 hover:text-amber-300 transition-colors"
+                    title="Qayta tekshirish"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                  </button>
+                </div>
               </div>
               <div className="grid grid-cols-2 gap-1.5 text-[10px]">
                 <div className="bg-slate-900/90 border border-slate-800 rounded-lg px-2 py-1 flex items-center justify-between">
@@ -539,8 +593,110 @@ export const AdminModal: React.FC<AdminModalProps> = ({
                   </span>
                 </div>
               </div>
+              {botDiag.canJoinGroups === false && (
+                <p className="text-[10px] text-rose-300 leading-snug">
+                  @BotFather → /setjoingroups → @{botDiag.botUsername || 'lenzycoin_bot'} → <b>Enable</b> qiling, aks holda botni chatga qo&apos;shib bo&apos;lmaydi.
+                </p>
+              )}
+              {(!botDiag.channel.botIsAdmin || !botDiag.community.botIsAdmin) && (
+                <div className="space-y-1.5 pt-1">
+                  <div className="flex flex-wrap gap-1.5">
+                    {!botDiag.channel.botIsAdmin && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const bot = (botDiag.botUsername || 'lenzycoin_bot').replace(/^@/, '');
+                          const url = `https://t.me/${bot}?startchannel&admin=manage_chat+invite_users+post_messages`;
+                          const tg = (window as unknown as { Telegram?: { WebApp?: { openTelegramLink?: (u: string) => void } } }).Telegram?.WebApp;
+                          if (tg?.openTelegramLink) tg.openTelegramLink(url);
+                          else window.open(url, '_blank', 'noopener,noreferrer');
+                        }}
+                        className="flex-1 min-w-[140px] py-1.5 px-2.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-amber-200 font-bold text-[10px] transition-colors"
+                      >
+                        + Kanalga admin qilish ({botDiag.channel.username})
+                      </button>
+                    )}
+                    {!botDiag.community.botIsAdmin && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const bot = (botDiag.botUsername || 'lenzycoin_bot').replace(/^@/, '');
+                          const url = `https://t.me/${bot}?startgroup&admin=manage_chat+invite_users`;
+                          const tg = (window as unknown as { Telegram?: { WebApp?: { openTelegramLink?: (u: string) => void } } }).Telegram?.WebApp;
+                          if (tg?.openTelegramLink) tg.openTelegramLink(url);
+                          else window.open(url, '_blank', 'noopener,noreferrer');
+                        }}
+                        className="flex-1 min-w-[140px] py-1.5 px-2.5 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/40 text-sky-200 font-bold text-[10px] transition-colors"
+                      >
+                        + Chatga admin qilish ({botDiag.community.username})
+                      </button>
+                    )}
+                  </div>
+                  <p className="text-[10px] text-amber-300/90 leading-snug">
+                    Kanalga botni oddiy a&apos;zo qilib bo&apos;lmaydi — uni Administrator qilib qo&apos;shing, so&apos;ng yangilash tugmasini bosing.
+                  </p>
+                </div>
+              )}
             </div>
           )}
+
+          {/* Broadcast / E'lon (Notification) to all bot users */}
+          <div className="bg-slate-950/80 border border-sky-500/30 rounded-2xl p-3 space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="flex items-center gap-1.5 text-xs font-bold text-sky-200">
+                <Megaphone className="w-4 h-4 text-sky-400" />
+                E&apos;lon yuborish (Barcha bot userlarga)
+              </span>
+              <span className="text-[10px] text-sky-300/80 font-mono">/elon</span>
+            </div>
+            <textarea
+              value={broadcastText}
+              onChange={(e) => {
+                setBroadcastText(e.target.value);
+                setConfirmBroadcast(false);
+              }}
+              placeholder="Barcha foydalanuvchilarga yuboriladigan xabar..."
+              maxLength={3500}
+              rows={3}
+              className="w-full bg-slate-900/90 border border-slate-700/80 focus:border-sky-400/60 rounded-xl px-3 py-2 text-xs text-slate-100 placeholder:text-slate-500 outline-none resize-none"
+            />
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[10px] text-slate-500">{broadcastText.length}/3500</span>
+              {confirmBroadcast ? (
+                <div className="flex gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setConfirmBroadcast(false)}
+                    className="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-bold"
+                  >
+                    Yo&apos;q
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleSendBroadcast}
+                    disabled={isBroadcasting}
+                    className="px-3 py-1.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 text-[11px] font-extrabold flex items-center gap-1 disabled:opacity-50"
+                  >
+                    {isBroadcasting ? <RefreshCw className="w-3 h-3 animate-spin" /> : <Send className="w-3 h-3" />}
+                    <span>Tasdiqlash</span>
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleSendBroadcast}
+                  disabled={isBroadcasting || !broadcastText.trim()}
+                  className="px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-sky-500 to-cyan-400 hover:from-sky-400 hover:to-cyan-300 text-slate-950 text-xs font-extrabold flex items-center gap-1.5 disabled:opacity-50 active:scale-95 transition-all"
+                >
+                  {isBroadcasting ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
+                  <span>E&apos;lon yuborish</span>
+                </button>
+              )}
+            </div>
+            {broadcastReport && (
+              <p className="text-[11px] text-emerald-400 font-semibold">{broadcastReport}</p>
+            )}
+          </div>
 
           {/* Danger Zone: Reset All Players Statistics */}
           <div className="bg-rose-950/30 border border-rose-800/40 rounded-2xl p-3">

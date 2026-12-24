@@ -142,8 +142,23 @@ async function isMember(chatUsername, userId) {
     chat_id: chatUsername,
     user_id: Number(userId),
   });
-  if (!res.ok || !res.result) return false;
-  return ['creator', 'administrator', 'member', 'restricted'].includes(res.result.status);
+  if (!res.ok || !res.result) {
+    const desc = String(res.description || '').toLowerCase();
+    const needsBotAdmin =
+      desc.includes('member list is inaccessible') ||
+      desc.includes('bot is not a member') ||
+      desc.includes('chat_admin_required') ||
+      desc.includes('not enough rights') ||
+      desc.includes('chat not found') ||
+      desc.includes('forbidden');
+    return { isMember: false, needsBotAdmin };
+  }
+  const status = String(res.result.status || '');
+  const ok =
+    status === 'restricted'
+      ? Boolean(res.result.is_member)
+      : ['creator', 'administrator', 'member'].includes(status);
+  return { isMember: ok, needsBotAdmin: false };
 }
 
 function subCheckMarkup(userId, chOk, grOk) {
@@ -159,26 +174,44 @@ function subCheckMarkup(userId, chOk, grOk) {
   if (!grOk) {
     buttons.push([
       {
-        text: `💬 Guruhga qo'shilish (${COMMUNITY_USERNAME})`,
+        text: `💬 Chatga qo'shilish (${COMMUNITY_USERNAME})`,
         url: `https://t.me/${COMMUNITY_USERNAME.replace(/^@/, '')}`,
       },
     ]);
   }
   buttons.push([
-    { text: '🔄 Qayta tekshirish', callback_data: 'check_subs' },
+    {
+      text: chOk && grOk ? '🔄 Qayta tekshirish' : "✅ Obuna bo'ldim, tekshirish",
+      callback_data: 'check_subs',
+    },
+  ]);
+  buttons.push([
     { text: "🎮 O'yinga kirish", web_app: { url: buildGameUrl(`tg_${userId}`) } },
   ]);
   return { inline_keyboard: buttons };
 }
 
-function subCheckText(chOk, grOk) {
+function subCheckText(ch, gr) {
+  const chLabel = ch.isMember
+    ? "✅ A'zo bo'lgansiz (+25,000)"
+    : ch.needsBotAdmin
+    ? "⚠️ Bot kanalda admin emas"
+    : "❌ A'zo emassiz";
+  const grLabel = gr.isMember
+    ? "✅ A'zo bo'lgansiz (+15,000)"
+    : gr.needsBotAdmin
+    ? "⚠️ Bot chatda admin emas"
+    : "❌ A'zo emassiz";
   let text = `🔍 <b>Obunalarni tekshirish natijasi:</b>\n\n`;
-  text += `📢 <b>Kanal (${CHANNEL_USERNAME}):</b> ${chOk ? "✅ A'zo bo'lgansiz (+25,000)" : "❌ A'zo emassiz"}\n`;
-  text += `💬 <b>Guruh (${COMMUNITY_USERNAME}):</b> ${grOk ? "✅ A'zo bo'lgansiz (+15,000)" : "❌ A'zo emassiz"}\n\n`;
-  text +=
-    chOk && grOk
-      ? `🎉 <b>Tabriklaymiz!</b> O'yinga kirib <b>+40,000 tanga</b> mukofotni oling!`
-      : `💡 <i>Bonuslarni olish uchun kanal va guruhga a'zo bo'ling, so'ng qayta tekshiring!</i>`;
+  text += `📢 <b>Kanal (${CHANNEL_USERNAME}):</b> ${chLabel}\n`;
+  text += `💬 <b>Chat (${COMMUNITY_USERNAME}):</b> ${grLabel}\n\n`;
+  if (ch.isMember && gr.isMember) {
+    text += `🎉 <b>Tabriklaymiz!</b> O'yinga kirib <b>+40,000 tanga</b> mukofotni oling!`;
+  } else if (ch.needsBotAdmin || gr.needsBotAdmin) {
+    text += `ℹ️ <i>Botni (@${escapeHtml(cachedBotUsername)}) kanal va chatga admin qiling. Adminlar: @lenzy_dev, @Real_lenzy</i>`;
+  } else {
+    text += `💡 <i>Bonuslarni olish uchun kanal va chatga a'zo bo'ling, so'ng qayta tekshiring!</i>`;
+  }
   return text;
 }
 
@@ -306,11 +339,11 @@ async function handleMessage(msg) {
   }
 
   if (command === 'check') {
-    const [chOk, grOk] = await Promise.all([
+    const [ch, gr] = await Promise.all([
       isMember(CHANNEL_USERNAME, userId),
       isMember(COMMUNITY_USERNAME, userId),
     ]);
-    await sendHtml(chatId, subCheckText(chOk, grOk), subCheckMarkup(userId, chOk, grOk));
+    await sendHtml(chatId, subCheckText(ch, gr), subCheckMarkup(userId, ch.isMember, gr.isMember));
     return;
   }
 
@@ -427,23 +460,38 @@ async function handleCallback(query) {
   if (query.data === 'check_subs') {
     const userId = query.from.id;
     const chatId = query.message?.chat?.id ?? userId;
-    const [chOk, grOk] = await Promise.all([
+    const isPhoto = Boolean(query.message?.photo?.length);
+    const [ch, gr] = await Promise.all([
       isMember(CHANNEL_USERNAME, userId),
       isMember(COMMUNITY_USERNAME, userId),
     ]);
-    if (query.message?.message_id) {
-      await tgCall('editMessageText', {
+    const text = subCheckText(ch, gr);
+    const markup = subCheckMarkup(userId, ch.isMember, gr.isMember);
+    if (query.message?.message_id && !isPhoto) {
+      const editRes = await tgCall('editMessageText', {
         chat_id: chatId,
         message_id: query.message.message_id,
-        text: subCheckText(chOk, grOk),
+        text,
         parse_mode: 'HTML',
         disable_web_page_preview: true,
-        reply_markup: subCheckMarkup(userId, chOk, grOk),
+        reply_markup: markup,
       });
+      if (!editRes.ok && !String(editRes.description || '').toLowerCase().includes('message is not modified')) {
+        await sendHtml(chatId, text, markup);
+      }
+    } else {
+      await sendHtml(chatId, text, markup);
     }
+    const bothOk = ch.isMember && gr.isMember;
+    const needsAdmin = ch.needsBotAdmin || gr.needsBotAdmin;
     await tgCall('answerCallbackQuery', {
       callback_query_id: query.id,
-      text: chOk && grOk ? '✅ Tasdiqlandi!' : '🔄 Tekshirildi!',
+      text: bothOk
+        ? "🎉 Tasdiqlandi! +40,000 tangani o'yinda oling!"
+        : needsAdmin
+        ? '⚠️ Bot hali kanal/chatda admin emas!'
+        : "⚠️ Siz hali to'liq a'zo emassiz!",
+      show_alert: !bothOk,
     });
     return;
   }
@@ -490,7 +538,7 @@ async function main() {
     activeAbort = new AbortController();
     const res = await tgCall(
       'getUpdates',
-      { offset: updateOffset, timeout: 25, allowed_updates: ['message', 'callback_query'] },
+      { offset: updateOffset, timeout: 25, allowed_updates: ['message', 'callback_query', 'my_chat_member'] },
       35000,
       activeAbort.signal
     );

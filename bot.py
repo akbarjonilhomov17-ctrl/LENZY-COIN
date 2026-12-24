@@ -79,26 +79,44 @@ def build_game_url(ref: str = "") -> str:
     return f"{GAME_URL}?ref={quote(ref, safe='')}"
 
 
-def check_sub(chat_username: str, user_id: int) -> bool:
+def check_sub(chat_username: str, user_id: int) -> tuple:
     try:
         member = bot.get_chat_member(chat_username, user_id)
-        return member.status in ["creator", "administrator", "member", "restricted"]
-    except Exception:
-        return False
+        if member.status == "restricted":
+            return (bool(getattr(member, "is_member", False)), False)
+        return (member.status in ["creator", "administrator", "member"], False)
+    except Exception as e:
+        err = str(e).lower()
+        needs_admin = any(
+            k in err
+            for k in [
+                "member list is inaccessible",
+                "bot is not a member",
+                "chat_admin_required",
+                "not enough rights",
+                "chat not found",
+                "forbidden",
+            ]
+        )
+        return (False, needs_admin)
 
 
-def sub_text(ch_ok: bool, gr_ok: bool) -> str:
-    ch_label = "✅ A'zo bo'lgansiz (+25,000)" if ch_ok else "❌ A'zo emassiz"
-    gr_label = "✅ A'zo bo'lgansiz (+15,000)" if gr_ok else "❌ A'zo emassiz"
+def sub_text(ch: tuple, gr: tuple) -> str:
+    ch_ok, ch_needs_admin = ch
+    gr_ok, gr_needs_admin = gr
+    ch_label = "✅ A'zo bo'lgansiz (+25,000)" if ch_ok else ("⚠️ Bot kanalda admin emas" if ch_needs_admin else "❌ A'zo emassiz")
+    gr_label = "✅ A'zo bo'lgansiz (+15,000)" if gr_ok else ("⚠️ Bot chatda admin emas" if gr_needs_admin else "❌ A'zo emassiz")
     t = (
         f"🔍 <b>Obunalarni tekshirish natijasi:</b>\n\n"
         f"📢 <b>Kanal ({CHANNEL_USERNAME}):</b> {ch_label}\n"
-        f"💬 <b>Guruh ({COMMUNITY_USERNAME}):</b> {gr_label}\n\n"
+        f"💬 <b>Chat ({COMMUNITY_USERNAME}):</b> {gr_label}\n\n"
     )
     if ch_ok and gr_ok:
         t += "🎉 <b>Tabriklaymiz!</b> O'yinga kirib <b>+40,000 tanga</b> mukofotni oling!"
+    elif ch_needs_admin or gr_needs_admin:
+        t += f"ℹ️ <i>Botni (@{BOT_USERNAME}) kanal va chatga admin qiling. Adminlar: @lenzy_dev, @Real_lenzy</i>"
     else:
-        t += "💡 <i>Bonuslarni olish uchun kanal va guruhga a'zo bo'ling, so'ng qayta tekshiring!</i>"
+        t += "💡 <i>Bonuslarni olish uchun kanal va chatga a'zo bo'ling, so'ng qayta tekshiring!</i>"
     return t
 
 
@@ -111,13 +129,17 @@ def sub_markup(user_id: int, ch_ok: bool, gr_ok: bool) -> types.InlineKeyboardMa
         ))
     if not gr_ok:
         kb.add(types.InlineKeyboardButton(
-            f"💬 Guruhga qo'shilish ({COMMUNITY_USERNAME})",
+            f"💬 Chatga qo'shilish ({COMMUNITY_USERNAME})",
             url=f"https://t.me/{COMMUNITY_USERNAME.lstrip('@')}"
         ))
-    kb.row(
-        types.InlineKeyboardButton("🔄 Qayta tekshirish", callback_data="check_subs"),
-        types.InlineKeyboardButton("🎮 O'yinga kirish", web_app=types.WebAppInfo(url=build_game_url(f"tg_{user_id}")))
-    )
+    kb.add(types.InlineKeyboardButton(
+        "🔄 Qayta tekshirish" if (ch_ok and gr_ok) else "✅ Obuna bo'ldim, tekshirish",
+        callback_data="check_subs"
+    ))
+    kb.add(types.InlineKeyboardButton(
+        "🎮 O'yinga kirish",
+        web_app=types.WebAppInfo(url=build_game_url(f"tg_{user_id}"))
+    ))
     return kb
 
 
@@ -277,9 +299,9 @@ def handle_ref(message: types.Message):
 @bot.message_handler(commands=["check"])
 def handle_check(message: types.Message):
     uid = message.from_user.id
-    ch_ok = check_sub(CHANNEL_USERNAME, uid)
-    gr_ok = check_sub(COMMUNITY_USERNAME, uid)
-    bot.send_message(message.chat.id, sub_text(ch_ok, gr_ok), reply_markup=sub_markup(uid, ch_ok, gr_ok), disable_web_page_preview=True)
+    ch = check_sub(CHANNEL_USERNAME, uid)
+    gr = check_sub(COMMUNITY_USERNAME, uid)
+    bot.send_message(message.chat.id, sub_text(ch, gr), reply_markup=sub_markup(uid, ch[0], gr[0]), disable_web_page_preview=True)
 
 
 @bot.message_handler(commands=["bonus"])
@@ -390,21 +412,39 @@ def handle_help(message: types.Message):
 @bot.callback_query_handler(func=lambda call: call.data == "check_subs")
 def cb_check_subs(call: types.CallbackQuery):
     uid = call.from_user.id
-    ch_ok = check_sub(CHANNEL_USERNAME, uid)
-    gr_ok = check_sub(COMMUNITY_USERNAME, uid)
+    ch = check_sub(CHANNEL_USERNAME, uid)
+    gr = check_sub(COMMUNITY_USERNAME, uid)
+    ch_ok, ch_needs_admin = ch
+    gr_ok, gr_needs_admin = gr
+    text = sub_text(ch, gr)
+    markup = sub_markup(uid, ch_ok, gr_ok)
+    is_photo = bool(call.message and getattr(call.message, "photo", None))
     try:
-        if call.message:
+        if call.message and not is_photo:
             bot.edit_message_text(
-                sub_text(ch_ok, gr_ok),
+                text,
                 call.message.chat.id,
                 call.message.message_id,
-                reply_markup=sub_markup(uid, ch_ok, gr_ok),
+                reply_markup=markup,
                 disable_web_page_preview=True
             )
-    except Exception:
-        pass
+        elif call.message:
+            bot.send_message(call.message.chat.id, text, reply_markup=markup, disable_web_page_preview=True)
+    except Exception as e:
+        if "message is not modified" not in str(e).lower() and call.message:
+            try:
+                bot.send_message(call.message.chat.id, text, reply_markup=markup, disable_web_page_preview=True)
+            except Exception:
+                pass
+    both_ok = ch_ok and gr_ok
+    needs_admin = ch_needs_admin or gr_needs_admin
+    alert_text = (
+        "🎉 Tasdiqlandi! +40,000 tangani o'yinda oling!"
+        if both_ok
+        else ("⚠️ Bot hali kanal/chatda admin emas!" if needs_admin else "⚠️ Siz hali to'liq a'zo emassiz!")
+    )
     try:
-        bot.answer_callback_query(call.id, text="✅ Tasdiqlandi!" if (ch_ok and gr_ok) else "🔄 Tekshirildi!")
+        bot.answer_callback_query(call.id, text=alert_text, show_alert=not both_ok)
     except Exception:
         pass
 

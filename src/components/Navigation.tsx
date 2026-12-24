@@ -35,7 +35,7 @@ export const Navigation: React.FC<NavigationProps> = ({
   };
 
   return (
-    <nav className="fixed bottom-0 left-0 right-0 max-w-md mx-auto z-40 px-3 pb-2 pt-1 bg-[#0b0908]/80 backdrop-blur-xl border-t border-amber-200/15 shadow-2xl select-none">
+    <nav className="fixed bottom-0 left-0 right-0 max-w-md mx-auto z-40 px-3 pb-2 pt-1 bg-[#050d1a]/82 backdrop-blur-xl border-t border-sky-200/20 shadow-2xl select-none">
       <div className="grid grid-cols-5 gap-1">
         {tabs.map((tab) => {
           const Icon = tab.icon;

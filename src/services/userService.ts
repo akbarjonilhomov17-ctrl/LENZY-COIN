@@ -1145,29 +1145,43 @@ export async function adminResetAllUsersStats(): Promise<number> {
   }
 }
 
+const API_BASE = ((import.meta as unknown as { env?: Record<string, string | undefined> }).env?.VITE_API_BASE_URL || '').replace(/\/+$/, '');
+const apiUrl = (path: string) => `${API_BASE}${path}`;
+
 /**
  * Checks whether a user is a member of a Telegram channel/chat.
- * If running in Telegram WebApp or with a valid telegramId, it asks the backend bot API,
- * or verifies via Telegram WebApp / API check.
+ * Always prefers the real Telegram WebApp user ID and surfaces exact backend error messages.
  */
 export async function checkTelegramMembership(
   chatId: string,
   telegramId?: string
 ): Promise<{ isMember: boolean; verified: boolean; configured?: boolean; message?: string }> {
   try {
-    // Determine user's Telegram ID
-    let tgId = telegramId;
-    if (!tgId && typeof window !== 'undefined') {
+    // Prefer real Telegram WebApp user ID over any stale cached/fallback ID
+    let tgId = '';
+    if (typeof window !== 'undefined') {
       const { user } = getTelegramData();
       if (user?.id) {
         tgId = String(user.id);
-      } else {
-        tgId = localStorage.getItem('lenzy_tg_id') || undefined;
       }
     }
+    if (!tgId && telegramId) {
+      tgId = String(telegramId).trim();
+    }
+    if (!tgId && typeof window !== 'undefined') {
+      tgId = localStorage.getItem('lenzy_tg_id') || '';
+    }
 
-    // Call server endpoint
-    const response = await fetch('/api/check-subscription', {
+    if (!/^\d{4,20}$/.test(tgId)) {
+      return {
+        isMember: false,
+        verified: false,
+        configured: true,
+        message: "Haqiqiy Telegram ID topilmadi. O'yinni @lenzycoin_bot orqali Telegram ichida oching.",
+      };
+    }
+
+    const response = await fetch(apiUrl('/api/check-subscription'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -1176,23 +1190,31 @@ export async function checkTelegramMembership(
       }),
     });
 
-    if (response.ok) {
-      const data = await response.json();
-      if (data.configured === false) {
-        return {
-          isMember: false,
-          verified: false,
-          configured: false,
-          message: data.message || "Bot token sozlanmagan. Iltimos, BOT_TOKEN ni server sozlamalariga qo'shing.",
-        };
-      }
+    const contentType = response.headers.get('content-type') || '';
+    if (!contentType.includes('application/json')) {
       return {
-        isMember: !!data.isMember,
-        verified: !!data.verified,
-        configured: data.configured !== false,
-        message: data.message,
+        isMember: false,
+        verified: false,
+        configured: false,
+        message: "Tekshirish serveriga ulanib bo'lmadi. O'yinni @lenzycoin_bot dagi rasmiy havola orqali oching.",
       };
     }
+
+    const data = await response.json();
+    if (data.configured === false) {
+      return {
+        isMember: false,
+        verified: false,
+        configured: false,
+        message: data.message || "Bot token sozlanmagan. Iltimos, BOT_TOKEN ni server sozlamalariga qo'shing.",
+      };
+    }
+    return {
+      isMember: !!data.isMember,
+      verified: !!data.verified,
+      configured: data.configured !== false,
+      message: data.message || (response.ok ? undefined : "Obunani tekshirib bo'lmadi. Qayta urinib ko'ring."),
+    };
   } catch (err) {
     console.warn('Membership check server error:', err);
   }
@@ -1201,7 +1223,7 @@ export async function checkTelegramMembership(
     isMember: false,
     verified: false,
     configured: false,
-    message: "Serverga ulanib bo'lmadi. Qayta urinib ko'ring.",
+    message: "Serverga ulanib bo'lmadi. Internetni tekshirib qayta urinib ko'ring.",
   };
 }
 
@@ -1211,27 +1233,47 @@ export async function checkTelegramMembership(
 export async function redeemPromoCode(
   code: string,
   userId: string
-): Promise<{ ok: boolean; rewardCoins?: number; rewardEnergy?: number; message: string }> {
-  const cleanCode = code.trim().toUpperCase();
+): Promise<{
+  ok: boolean;
+  rewardCoins?: number;
+  rewardEnergy?: number;
+  updatedCoins?: number;
+  updatedTotalEarnedCoins?: number;
+  message: string;
+}> {
+  const cleanCode = code.replace(/[\s\u200B-\u200D\uFEFF]+/g, '').toUpperCase();
+  const cleanUserId = (userId || '').replace(/[\s\u200B-\u200D\uFEFF]+/g, '');
   if (!cleanCode) {
     return { ok: false, message: "Promo kodni kiriting." };
   }
-  if (!userId) {
+  if (!cleanUserId) {
     return { ok: false, message: "Avval o'yinga kiring va qayta urinib ko'ring." };
   }
 
   try {
-    const res = await fetch('/api/promo/redeem', {
+    const res = await fetch(apiUrl('/api/promo/redeem'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ code: cleanCode, userId }),
+      body: JSON.stringify({ code: cleanCode, userId: cleanUserId }),
     });
+    const contentType = res.headers.get('content-type') || '';
+    if (!contentType.includes('application/json')) {
+      return {
+        ok: false,
+        message: "Server bilan ulanishda xatolik. Rasmiy ilova havolasi orqali qayta urining.",
+      };
+    }
     const data = await res.json();
     if (res.ok && data.ok) {
       return {
         ok: true,
         rewardCoins: Number(data.rewardCoins) || 0,
         rewardEnergy: Number(data.rewardEnergy) || 0,
+        updatedCoins: typeof data.updatedCoins === 'number' ? data.updatedCoins : undefined,
+        updatedTotalEarnedCoins:
+          typeof data.updatedTotalEarnedCoins === 'number'
+            ? data.updatedTotalEarnedCoins
+            : undefined,
         message: data.message || "Promo kod faollashtirildi!",
       };
     }
@@ -1251,6 +1293,8 @@ export interface BotDiagnostics {
   botConfigured: boolean;
   botOnline: boolean;
   botUsername?: string;
+  canJoinGroups?: boolean;
+  canReadAllGroupMessages?: boolean;
   gameUrl?: string;
   webhookCleared: boolean;
   pendingUpdates?: number;
@@ -1265,6 +1309,37 @@ export async function fetchBotDiagnostics(): Promise<BotDiagnostics | null> {
     return (await res.json()) as BotDiagnostics;
   } catch {
     return null;
+  }
+}
+
+export async function sendAdminBroadcast(
+  username: string,
+  message: string
+): Promise<{
+  ok: boolean;
+  total?: number;
+  sent?: number;
+  blocked?: number;
+  failed?: number;
+  message: string;
+}> {
+  try {
+    const res = await fetch('/api/admin/broadcast', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, message }),
+    });
+    const data = await res.json();
+    return {
+      ok: Boolean(data?.ok),
+      total: data?.total,
+      sent: data?.sent,
+      blocked: data?.blocked,
+      failed: data?.failed,
+      message: data?.message || (res.ok ? "E'lon yuborildi!" : "Xatolik yuz berdi."),
+    };
+  } catch {
+    return { ok: false, message: "Server bilan aloqa uzildi." };
   }
 }
 

@@ -66,7 +66,7 @@ export const BoostsView: React.FC<BoostsViewProps> = ({
   return (
     <div className="relative z-10 flex-1 w-full max-w-md mx-auto px-4 pb-24 pt-2 overflow-y-auto space-y-4 select-none">
       {/* 1. Header with Coins Balance */}
-      <div className="text-center py-2 bg-black/50 backdrop-blur-md border border-amber-200/15 rounded-2xl p-4 shadow-xl shadow-black/40">
+      <div className="text-center py-2 bg-[#071322]/55 backdrop-blur-md border border-sky-200/20 rounded-2xl p-4 shadow-xl shadow-black/40">
         <span className="text-xs text-slate-400 font-medium">Mavjud Balans</span>
         <div className="flex items-center justify-center gap-2 mt-1">
           <span className="text-3xl font-extrabold text-transparent bg-clip-text bg-gradient-to-r from-amber-300 via-yellow-200 to-amber-400">
@@ -180,7 +180,7 @@ export const BoostsView: React.FC<BoostsViewProps> = ({
               <div
                 key={boost.id}
                 id={`boost-item-${boost.id}`}
-                className="bg-black/50 backdrop-blur-md border border-amber-200/15 hover:border-amber-300/30 rounded-2xl p-3.5 flex items-center justify-between gap-3 transition-all shadow-md shadow-black/30"
+                className="bg-[#071322]/55 backdrop-blur-md border border-sky-200/20 hover:border-amber-300/30 rounded-2xl p-3.5 flex items-center justify-between gap-3 transition-all shadow-md shadow-black/30"
               >
                 <div className="flex items-center gap-3">
                   <div className="w-11 h-11 rounded-xl bg-black/50 border border-white/10 flex items-center justify-center shrink-0">

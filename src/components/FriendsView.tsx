@@ -204,7 +204,7 @@ export const FriendsView: React.FC<FriendsViewProps> = ({ gameState }) => {
 
       {/* 3. Referral Rewards Cards */}
       <div className="grid grid-cols-2 gap-2.5">
-        <div className="p-3 bg-black/48 backdrop-blur-md border border-amber-200/15 rounded-2xl flex flex-col justify-between shadow-md shadow-black/25">
+        <div className="p-3 bg-[#071322]/55 backdrop-blur-md border border-sky-200/20 rounded-2xl flex flex-col justify-between shadow-md shadow-black/25">
           <div className="flex items-center gap-2 mb-1.5">
             <div className="w-8 h-8 rounded-lg bg-blue-500/10 text-blue-400 flex items-center justify-center border border-blue-500/20">
               <Gift className="w-4 h-4" />
@@ -273,7 +273,7 @@ export const FriendsView: React.FC<FriendsViewProps> = ({ gameState }) => {
             {friends.map((friend) => (
               <div
                 key={friend.id}
-                className="p-3 bg-black/48 backdrop-blur-md border border-amber-200/15 rounded-2xl flex items-center justify-between gap-3 shadow-md shadow-black/25"
+                className="p-3 bg-[#071322]/55 backdrop-blur-md border border-sky-200/20 rounded-2xl flex items-center justify-between gap-3 shadow-md shadow-black/25"
               >
                 <div className="flex items-center gap-3 min-w-0">
                   <div className="w-10 h-10 rounded-full overflow-hidden shrink-0 shadow-md bg-slate-800 flex items-center justify-center">

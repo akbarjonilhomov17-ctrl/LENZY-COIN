@@ -112,7 +112,7 @@ export const Header: React.FC<HeaderProps> = ({
             className={`relative flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-semibold border backdrop-blur-md transition-all ${
               isDailyBonusAvailable
                 ? 'bg-gradient-to-r from-amber-500/25 to-yellow-500/20 text-amber-200 border-amber-400/45 shadow-lg shadow-amber-500/15 animate-bounce'
-                : 'bg-black/45 text-stone-200 border-white/12'
+                : 'bg-[#071322]/55 text-sky-100 border-sky-200/20'
             }`}
           >
             <Calendar className="w-3.5 h-3.5 text-amber-400" />
@@ -128,8 +128,8 @@ export const Header: React.FC<HeaderProps> = ({
             onClick={onToggleSound}
             className={`p-2 rounded-xl border backdrop-blur-md transition-all ${
               gameState.soundEnabled
-                ? 'bg-black/45 text-amber-400 border-amber-200/20'
-                : 'bg-black/30 text-stone-500 border-white/10'
+                ? 'bg-[#071322]/55 text-amber-300 border-sky-200/20'
+                : 'bg-[#071322]/35 text-slate-500 border-sky-200/10'
             }`}
             title={gameState.soundEnabled ? "Ovozni o'chirish" : "Ovozni yoqish"}
           >
@@ -142,8 +142,8 @@ export const Header: React.FC<HeaderProps> = ({
             onClick={onToggleVibration}
             className={`p-2 rounded-xl border backdrop-blur-md transition-all ${
               gameState.vibrationEnabled
-                ? 'bg-black/45 text-amber-400 border-amber-200/20'
-                : 'bg-black/30 text-stone-500 border-white/10'
+                ? 'bg-[#071322]/55 text-amber-300 border-sky-200/20'
+                : 'bg-[#071322]/35 text-slate-500 border-sky-200/10'
             }`}
             title={gameState.vibrationEnabled ? "Vibratsiyani o'chirish" : "Vibratsiyani yoqish"}
           >
@@ -153,7 +153,7 @@ export const Header: React.FC<HeaderProps> = ({
       </div>
 
       {/* Stats Summary Bar */}
-      <div className="w-full bg-black/45 backdrop-blur-md border border-amber-200/15 rounded-xl p-2 px-3 flex items-center justify-between shadow-lg shadow-black/30">
+      <div className="w-full bg-[#071322]/55 backdrop-blur-md border border-sky-200/20 rounded-xl p-2 px-3 flex items-center justify-between shadow-lg shadow-black/35">
         <div className="flex items-center gap-2">
           <div className="w-7 h-7 rounded-lg bg-amber-500/10 border border-amber-500/20 flex items-center justify-center text-amber-400">
             <Zap className="w-4 h-4" />
@@ -164,7 +164,7 @@ export const Header: React.FC<HeaderProps> = ({
           </div>
         </div>
 
-        <div className="h-6 w-px bg-amber-200/15"></div>
+        <div className="h-6 w-px bg-sky-200/20"></div>
 
         <div className="flex items-center gap-2">
           <div className="flex flex-col text-right">

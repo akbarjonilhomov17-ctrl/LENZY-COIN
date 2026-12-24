@@ -22,7 +22,8 @@ import { OfflineEarningsModal } from './components/OfflineEarningsModal';
 import { ProfileModal } from './components/ProfileModal';
 import { AdminModal } from './components/AdminModal';
 import { Navigation } from './components/Navigation';
-import { ACTIVE_THEME } from './utils/theme';
+import { SnowOverlay } from './components/SnowOverlay';
+import { APP_THEMES, CHRISTMAS_EVENT_END_MS, isChristmasEventActive } from './utils/theme';
 
 export default function App() {
   const [gameState, setGameState] = useState<UserGameState>(DEFAULT_USER_STATE);
@@ -36,6 +37,32 @@ export default function App() {
   const [isProfileOpen, setIsProfileOpen] = useState(false);
   const [isAdminModalOpen, setIsAdminModalOpen] = useState(false);
   const [offlineEarnings, setOfflineEarnings] = useState<{ coins: number; seconds: number } | null>(null);
+  const [isChristmasActive, setIsChristmasActive] = useState<boolean>(() => isChristmasEventActive());
+
+  // Automatically end Christmas Event entering January 1, 2027 00:00 (Asia/Tashkent)
+  useEffect(() => {
+    if (!isChristmasActive) return;
+    const msLeft = CHRISTMAS_EVENT_END_MS - Date.now();
+    if (msLeft <= 0) {
+      setIsChristmasActive(false);
+      return;
+    }
+    const interval = setInterval(() => {
+      if (!isChristmasEventActive()) {
+        setIsChristmasActive(false);
+      }
+    }, 30000);
+    const exactTimeout =
+      msLeft < 24 * 60 * 60 * 1000
+        ? setTimeout(() => setIsChristmasActive(false), msLeft + 50)
+        : null;
+    return () => {
+      clearInterval(interval);
+      if (exactTimeout) clearTimeout(exactTimeout);
+    };
+  }, [isChristmasActive]);
+
+  const currentTheme = isChristmasActive ? APP_THEMES.christmas : APP_THEMES.realistic;
 
   // Prev League tracker for celebration
   const prevLeagueIdRef = useRef<string>('bronze');
@@ -357,12 +384,24 @@ export default function App() {
   };
 
   // Server already atomically incremented Firestore coins + usedPromoCodes
-  const handlePromoRedeemed = (rewardCoins: number, rewardEnergy = 0) => {
+  const handlePromoRedeemed = (
+    rewardCoins: number,
+    rewardEnergy = 0,
+    updatedCoins?: number,
+    updatedTotalEarnedCoins?: number
+  ) => {
+    // Cancel any queued tap save so an older coin count never overwrites the promo reward
+    if (syncTimeoutRef.current) {
+      clearTimeout(syncTimeoutRef.current);
+      syncTimeoutRef.current = null;
+    }
     setGameState((prev) => {
+      const nextCoins = Math.max(prev.coins + rewardCoins, updatedCoins ?? 0);
+      const nextTotal = Math.max(prev.totalEarnedCoins + rewardCoins, updatedTotalEarnedCoins ?? 0);
       const updated = {
         ...prev,
-        coins: prev.coins + rewardCoins,
-        totalEarnedCoins: prev.totalEarnedCoins + rewardCoins,
+        coins: nextCoins,
+        totalEarnedCoins: nextTotal,
         energy: rewardEnergy ? Math.min(prev.maxEnergy, prev.energy + rewardEnergy) : prev.energy,
       };
       latestStateRef.current = updated;
@@ -389,28 +428,39 @@ export default function App() {
   }).length;
 
   return (
-    <div className="relative flex justify-center min-h-screen bg-[#070605] text-stone-100 font-sans antialiased overflow-x-hidden">
+    <div className={`relative flex justify-center min-h-screen ${currentTheme.outerBgClass} text-stone-100 font-sans antialiased overflow-x-hidden`}>
       {/* Subtle atmospheric desktop backdrop mirroring the active realistic theme */}
       <img
-        src={ACTIVE_THEME.bgImage}
+        src={currentTheme.bgImage}
         alt=""
         aria-hidden="true"
-        className="hidden sm:block fixed inset-0 w-full h-full object-cover scale-110 blur-2xl opacity-30 pointer-events-none select-none"
+        className="hidden sm:block fixed inset-0 w-full h-full object-cover scale-110 blur-2xl opacity-35 pointer-events-none select-none"
       />
-      <div className="hidden sm:block fixed inset-0 bg-black/65 pointer-events-none" />
+      <div className="hidden sm:block fixed inset-0 bg-[#02060f]/52 pointer-events-none" />
+      {currentTheme.showSnow && (
+        <SnowOverlay density="subtle" className="hidden sm:block fixed inset-0 w-full h-full z-[1] opacity-95" />
+      )}
 
       {/* Mobile Shell Container */}
-      <main className="w-full max-w-md min-h-screen flex flex-col bg-[#0b0908] relative border-x border-amber-200/10 shadow-[0_0_80px_rgba(0,0,0,0.85)] overflow-hidden z-10">
-        {/* Realistic Theme Background Layers (swappable via ACTIVE_THEME_ID) */}
+      <main className={`w-full max-w-md min-h-screen flex flex-col ${currentTheme.shellBgClass} relative border-x shadow-[0_0_80px_rgba(0,0,0,0.9)] overflow-hidden z-10`}>
+        {/* Realistic Theme Background Layers (auto-switches Jan 1, 2027 00:00 +05:00) */}
         <div className="absolute inset-0 pointer-events-none select-none z-0 overflow-hidden" aria-hidden="true">
           <img
-            src={ACTIVE_THEME.bgImage}
+            src={currentTheme.bgImage}
             alt=""
-            className={`w-full h-full ${ACTIVE_THEME.bgImageClass}`}
+            className={`w-full h-full ${currentTheme.bgImageClass}`}
           />
-          <div className={`absolute inset-0 ${ACTIVE_THEME.overlayClass}`} />
-          <div className={`absolute inset-0 ${ACTIVE_THEME.vignetteClass}`} />
+          <div className={`absolute inset-0 ${currentTheme.overlayClass}`} />
+          <div className={`absolute inset-0 ${currentTheme.vignetteClass}`} />
         </div>
+
+        {/* Realistic Multi-Depth Snowfall Animation (background + light airy foreground) */}
+        {currentTheme.showSnow && (
+          <>
+            <SnowOverlay density="normal" className="absolute inset-0 w-full h-full z-[2]" />
+            <SnowOverlay density="foreground" className="absolute inset-0 w-full h-full z-[18] opacity-85" />
+          </>
+        )}
 
         {/* Telegram App Header */}
         <Header
@@ -431,6 +481,7 @@ export default function App() {
           <TapView
             gameState={gameState}
             currentLeague={currentLeague}
+            isChristmasActive={isChristmasActive}
             onTap={handleTap}
             onOpenLeagueModal={() => setIsLeagueModalOpen(true)}
             onOpenBoosts={() => setActiveTab('boosts')}

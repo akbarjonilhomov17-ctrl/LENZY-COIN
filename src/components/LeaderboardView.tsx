@@ -192,14 +192,14 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="O'yinchini qidirish..."
-            className="w-full bg-black/50 backdrop-blur-md border border-amber-200/15 rounded-xl pl-9 pr-3 py-2 text-xs text-stone-100 placeholder:text-stone-500 outline-none focus:border-amber-400/50"
+            className="w-full bg-[#071322]/55 backdrop-blur-md border border-sky-200/20 rounded-xl pl-9 pr-3 py-2 text-xs text-stone-100 placeholder:text-stone-500 outline-none focus:border-amber-400/50"
           />
         </div>
 
         <button
           onClick={() => loadLeaderboard(category, true)}
           disabled={isRefreshing}
-          className="p-2.5 rounded-xl bg-black/50 backdrop-blur-md border border-amber-200/15 text-stone-300 hover:text-amber-400 transition-colors shrink-0"
+          className="p-2.5 rounded-xl bg-[#071322]/55 backdrop-blur-md border border-sky-200/20 text-stone-300 hover:text-amber-400 transition-colors shrink-0"
           title="Reytingni yangilash"
         >
           <RefreshCw className={`w-4 h-4 ${isRefreshing ? 'animate-spin text-amber-400' : ''}`} />
@@ -372,7 +372,7 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
                   className={`p-2.5 rounded-xl border backdrop-blur-md flex items-center justify-between gap-2.5 transition-all shadow-md shadow-black/25 ${
                     user.isCurrentUser
                       ? 'bg-amber-950/45 border-amber-400/55 shadow-lg shadow-amber-500/15'
-                      : 'bg-black/48 border-amber-200/15 hover:border-amber-200/30'
+                      : 'bg-[#071322]/55 border-sky-200/20 hover:border-sky-200/35'
                   }`}
                 >
                   <div className="flex items-center gap-2.5 min-w-0">
@@ -479,7 +479,7 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
 
       {/* Sticky Bottom Bar for Current User's Live Position */}
       <div className="fixed bottom-14 left-0 right-0 max-w-md mx-auto px-4 pointer-events-none z-30">
-        <div className="bg-[#0b0908]/85 border-2 border-amber-400/70 rounded-2xl p-2.5 px-4 flex items-center justify-between shadow-2xl backdrop-blur-xl pointer-events-auto">
+        <div className="bg-[#050d1a]/88 border-2 border-sky-300/60 rounded-2xl p-2.5 px-4 flex items-center justify-between shadow-2xl backdrop-blur-xl pointer-events-auto">
           <div className="flex items-center gap-2.5">
             <div className="w-7 h-7 rounded-full bg-amber-500 text-slate-950 font-black text-xs flex items-center justify-center shadow">
               #{currentUserInList.rank}

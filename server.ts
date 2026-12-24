@@ -51,13 +51,16 @@ const FS_DOC_PREFIX = FS_PROJECT_ID
   ? `projects/${FS_PROJECT_ID}/databases/${FS_DB_ID}/documents`
   : '';
 
+// Christmas Event ends entering January 1, 2027 00:00 (Asia/Tashkent, UTC+5)
+const CHRISTMAS_EVENT_END_MS = new Date('2027-01-01T00:00:00+05:00').getTime();
+
 // Server-side promo codes (NEVER expose these names in frontend or bot messages)
 const PROMO_CODES: Record<string, { active: boolean; rewardCoins: number; rewardEnergy?: number }> = {
   UZBEK: { active: true, rewardCoins: 10000 },
   LENZY: { active: true, rewardCoins: 10000 },
   ADMIN: { active: true, rewardCoins: 10000 },
   DOOM: { active: true, rewardCoins: 10000 },
-  CHRISTMAS: { active: false, rewardCoins: 10000 },
+  CHRISTMAS: { active: true, rewardCoins: 35000 },
 };
 
 const promoAttempts = new Map<string, { count: number; windowStart: number }>();
@@ -175,6 +178,45 @@ async function fsCountReferrals(docId: string): Promise<number> {
   } catch {
     return 0;
   }
+}
+
+async function fsListAllBotTelegramIds(): Promise<string[]> {
+  if (!FS_BASE_URL) return [];
+  const ids = new Set<string>();
+
+  try {
+    const res = await fetch(`${FS_BASE_URL}:runQuery?key=${encodeURIComponent(FS_API_KEY)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        structuredQuery: {
+          from: [{ collectionId: 'users' }],
+          select: { fields: [{ fieldPath: 'telegramId' }, { fieldPath: 'userId' }] },
+          limit: 1000,
+        },
+      }),
+    });
+    if (!res.ok) return [];
+    const rows = await res.json();
+    if (Array.isArray(rows)) {
+      for (const row of rows) {
+        const doc = row?.document;
+        if (!doc?.name) continue;
+        const docId = String(doc.name).split('/').pop() || '';
+        const tgField = String(doc.fields?.telegramId?.stringValue || '').trim();
+        const candidate = /^\d{4,20}$/.test(tgField)
+          ? tgField
+          : docId.startsWith('tg_') && /^\d{4,20}$/.test(docId.slice(3))
+          ? docId.slice(3)
+          : '';
+        if (candidate) ids.add(candidate);
+      }
+    }
+  } catch {
+    // Return collected IDs so far
+  }
+
+  return Array.from(ids);
 }
 
 async function fsResolveReferrerId(rawCode: string): Promise<{ docId: string; telegramId: string | null } | null> {
@@ -368,14 +410,105 @@ interface TgResponse<T = any> {
 
 const serverStartedAt = Date.now();
 let botOnline = false;
+let cachedBotId: number | null = null;
 let cachedBotUsername = 'lenzycoin_bot';
 let pollingRunning = false;
 let activePollAbort: AbortController | null = null;
 let updateOffset = 0;
 
+// Live cached admin status updated immediately on my_chat_member events
+const botChatState = new Map<
+  string,
+  { chatId: number | string; title?: string; isAdmin: boolean; status: string; updatedAt: number }
+>();
+
 // Anti-spam tracking for referral notifications
 const notifiedFriendKeys = new Set<string>();
 const lastInviterNotifyAt = new Map<string, number>();
+
+// Admin Broadcast / E'lon state (strictly limited to BOT_ADMINS)
+interface PendingBroadcast {
+  stage: 'awaiting_text' | 'awaiting_confirm';
+  text?: string;
+  createdAt: number;
+}
+const pendingBroadcasts = new Map<number, PendingBroadcast>();
+let isBroadcastRunning = false;
+
+function formatBroadcastHtml(rawMessage: string): string {
+  return (
+    `📢 <b>Lenzy Coin — Rasmiy E'lon</b>\n\n` +
+    `${escapeHtml(rawMessage.trim())}`
+  );
+}
+
+async function runBotBroadcast(
+  rawMessage: string
+): Promise<{ total: number; sent: number; blocked: number; failed: number; busy?: boolean }> {
+  if (isBroadcastRunning) {
+    return { total: 0, sent: 0, blocked: 0, failed: 0, busy: true };
+  }
+  isBroadcastRunning = true;
+  try {
+    const recipients = await fsListAllBotTelegramIds();
+    const formatted = formatBroadcastHtml(rawMessage);
+    const replyMarkup = {
+      inline_keyboard: [
+        [{ text: "🎮 O'yinni ochish", web_app: { url: GAME_URL } }],
+        [
+          { text: '📢 Kanal', url: `https://t.me/${CHANNEL_USERNAME.replace(/^@/, '')}` },
+          { text: '💬 Chat', url: `https://t.me/${COMMUNITY_USERNAME.replace(/^@/, '')}` },
+        ],
+      ],
+    };
+
+    let sent = 0;
+    let blocked = 0;
+    let failed = 0;
+
+    for (const chatId of recipients) {
+      let attempt = 0;
+      let done = false;
+      while (attempt < 2 && !done) {
+        attempt += 1;
+        const r = await tgCall('sendMessage', {
+          chat_id: chatId,
+          text: formatted,
+          parse_mode: 'HTML',
+          disable_web_page_preview: true,
+          reply_markup: replyMarkup,
+        });
+        if (r.ok) {
+          sent += 1;
+          done = true;
+        } else if (r.error_code === 429) {
+          const retryAfter = Math.min(10, Number(r.parameters?.retry_after) || 2);
+          await sleep(retryAfter * 1000);
+        } else {
+          const desc = String(r.description || '').toLowerCase();
+          if (
+            r.error_code === 403 ||
+            desc.includes('blocked') ||
+            desc.includes('deactivated') ||
+            desc.includes('chat not found') ||
+            desc.includes('bot can\'t initiate')
+          ) {
+            blocked += 1;
+          } else {
+            failed += 1;
+          }
+          done = true;
+        }
+      }
+      // Safe pacing (~20 msgs/sec max)
+      await sleep(50);
+    }
+
+    return { total: recipients.length, sent, blocked, failed };
+  } finally {
+    isBroadcastRunning = false;
+  }
+}
 
 async function tgCall<T = any>(
   method: string,
@@ -459,11 +592,24 @@ async function sendBannerWithFallback(
 async function checkUserSubscription(
   chatUsername: string,
   userId: number | string
-): Promise<{ isMember: boolean; verified: boolean; needsBotAdmin?: boolean; description?: string }> {
-  const res = await tgCall('getChatMember', {
-    chat_id: chatUsername,
+): Promise<{ isMember: boolean; verified: boolean; needsBotAdmin?: boolean; description?: string; status?: string }> {
+  const normalizedKey = chatUsername.trim().toLowerCase();
+  const cached = botChatState.get(normalizedKey);
+  const targetChatId = cached?.chatId || chatUsername.trim();
+
+  let res = await tgCall('getChatMember', {
+    chat_id: targetChatId,
     user_id: Number(userId),
   });
+
+  // Fallback to username if a cached numeric chatId failed
+  if (!res.ok && targetChatId !== chatUsername.trim()) {
+    res = await tgCall('getChatMember', {
+      chat_id: chatUsername.trim(),
+      user_id: Number(userId),
+    });
+  }
+
   if (!res.ok || !res.result) {
     const desc = String(res.description || '');
     const lower = desc.toLowerCase();
@@ -476,9 +622,88 @@ async function checkUserSubscription(
       lower.includes('forbidden');
     return { isMember: false, verified: false, needsBotAdmin, description: desc };
   }
+
   const status = String(res.result.status || '');
-  const valid = ['creator', 'administrator', 'member', 'restricted'].includes(status);
-  return { isMember: valid, verified: true };
+  // In Telegram groups, "restricted" users can have is_member: false (no longer in the chat).
+  const isMember =
+    status === 'restricted'
+      ? Boolean(res.result.is_member)
+      : ['creator', 'administrator', 'member'].includes(status);
+
+  return { isMember, verified: true, status };
+}
+
+async function checkBotAdminInChat(chatUsername: string): Promise<{
+  username: string;
+  botIsAdmin: boolean;
+  status: string;
+  detail?: string;
+}> {
+  if (!BOT_TOKEN) {
+    return { username: chatUsername, botIsAdmin: false, status: 'no_token' };
+  }
+  if (!cachedBotId) {
+    const me = await tgCall<{ id?: number; username?: string }>('getMe');
+    if (me.ok && me.result?.id) {
+      cachedBotId = me.result.id;
+      if (me.result.username) cachedBotUsername = me.result.username;
+    }
+  }
+  if (!cachedBotId) {
+    return { username: chatUsername, botIsAdmin: false, status: 'unknown' };
+  }
+
+  const normalizedKey = chatUsername.trim().toLowerCase();
+  const cached = botChatState.get(normalizedKey);
+  const targetChatId = cached?.chatId || chatUsername.trim();
+
+  let r = await tgCall<{ status?: string }>('getChatMember', {
+    chat_id: targetChatId,
+    user_id: cachedBotId,
+  });
+
+  if (!r.ok && targetChatId !== chatUsername.trim()) {
+    r = await tgCall<{ status?: string }>('getChatMember', {
+      chat_id: chatUsername.trim(),
+      user_id: cachedBotId,
+    });
+  }
+
+  if (!r.ok || !r.result) {
+    return {
+      username: chatUsername,
+      botIsAdmin: false,
+      status: 'error',
+      detail: r.description || 'unverified',
+    };
+  }
+  const status = String(r.result.status || '');
+  const botIsAdmin = status === 'administrator' || status === 'creator';
+  botChatState.set(normalizedKey, {
+    chatId: targetChatId,
+    title: cached?.title,
+    isAdmin: botIsAdmin,
+    status,
+    updatedAt: Date.now(),
+  });
+  return {
+    username: chatUsername,
+    botIsAdmin,
+    status,
+  };
+}
+
+function formatCheckTime(): string {
+  try {
+    return new Date().toLocaleTimeString('uz-UZ', {
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      timeZone: 'Asia/Tashkent',
+    });
+  } catch {
+    return new Date().toISOString().slice(11, 19);
+  }
 }
 
 function getSubCheckKeyboard(userId: number | string, isChannel: boolean, isChat: boolean) {
@@ -494,13 +719,18 @@ function getSubCheckKeyboard(userId: number | string, isChannel: boolean, isChat
   if (!isChat) {
     buttons.push([
       {
-        text: `💬 Guruhga qo'shilish (${COMMUNITY_USERNAME})`,
+        text: `💬 Chatga qo'shilish (${COMMUNITY_USERNAME})`,
         url: `https://t.me/${COMMUNITY_USERNAME.replace(/^@/, '')}`,
       },
     ]);
   }
   buttons.push([
-    { text: '🔄 Qayta tekshirish', callback_data: 'check_subs' },
+    {
+      text: isChannel && isChat ? '🔄 Qayta tekshirish' : "✅ Obuna bo'ldim, tekshirish",
+      callback_data: 'check_subs',
+    },
+  ]);
+  buttons.push([
     { text: "🎮 O'yinga kirish", web_app: { url: `${GAME_URL}?ref=tg_${userId}` } },
   ]);
   return { inline_keyboard: buttons };
@@ -513,25 +743,26 @@ function formatSubStatusText(
   const chStatus = ch.isMember
     ? "✅ A'zo bo'lgansiz (+25,000 tanga)"
     : ch.needsBotAdmin
-    ? "⚠️ Bot kanalda admin emas (tekshirib bo'lmadi)"
+    ? "⚠️ Bot kanalda admin emas"
     : "❌ A'zo emassiz";
   const grStatus = gr.isMember
     ? "✅ A'zo bo'lgansiz (+15,000 tanga)"
     : gr.needsBotAdmin
-    ? "⚠️ Bot guruhda admin emas (tekshirib bo'lmadi)"
+    ? "⚠️ Bot chatda admin emas"
     : "❌ A'zo emassiz";
 
   let text = `🔍 <b>Obunalarni tekshirish natijasi:</b>\n\n`;
   text += `📢 <b>Rasmiy kanal (${CHANNEL_USERNAME}):</b> ${chStatus}\n`;
-  text += `💬 <b>Rasmiy guruh (${COMMUNITY_USERNAME}):</b> ${grStatus}\n\n`;
+  text += `💬 <b>Rasmiy chat (${COMMUNITY_USERNAME}):</b> ${grStatus}\n\n`;
 
   if (ch.isMember && gr.isMember) {
-    text += `🎉 <b>Tabriklaymiz!</b> Ikkala rasmiy kanal va guruhga ham a'zo bo'lgansiz!\nO'yinga kirib <b>+40,000 tanga</b> mukofotni oling!`;
+    text += `🎉 <b>Tabriklaymiz!</b> Ikkala rasmiy kanal va chatga ham a'zo bo'lgansiz!\nO'yinga kirib <b>+40,000 tanga</b> mukofotni oling!`;
   } else if (ch.needsBotAdmin || gr.needsBotAdmin) {
-    text += `ℹ️ <i>Avtomatik tekshiruv ishlashi uchun bot (@${escapeHtml(cachedBotUsername)}) kanal va guruhda admin bo'lishi kerak. Adminlar: @lenzy_dev, @Real_lenzy</i>`;
+    text += `ℹ️ <i>Tekshiruv ishlashi uchun botni (@${escapeHtml(cachedBotUsername)}) yuqoridagi kanal/chatga admin qiling. Adminlar: @lenzy_dev, @Real_lenzy</i>`;
   } else {
-    text += `💡 <i>Bonuslarni to'liq olish uchun kanal va guruhga a'zo bo'ling, so'ng qayta tekshiring!</i>`;
+    text += `💡 <i>Bonuslarni olish uchun kanal va chatga a'zo bo'lib, «Obuna bo'ldim, tekshirish» tugmasini bosing!</i>`;
   }
+  text += `\n\n<i>⏱ Tekshirildi: ${formatCheckTime()}</i>`;
   return text;
 }
 
@@ -596,6 +827,7 @@ async function handleBotMessage(msg: any): Promise<void> {
                 { text: `📢 Kanal`, url: `https://t.me/${CHANNEL_USERNAME.replace(/^@/, '')}` },
                 { text: `💬 Chat`, url: `https://t.me/${COMMUNITY_USERNAME.replace(/^@/, '')}` },
               ],
+              [{ text: '✅ Obunani tekshirish', callback_data: 'check_subs' }],
             ],
           };
           await sendBannerWithFallback(chatId, existingWelcomeText, keyboard);
@@ -629,6 +861,7 @@ async function handleBotMessage(msg: any): Promise<void> {
               { text: `📢 Kanal`, url: `https://t.me/${CHANNEL_USERNAME.replace(/^@/, '')}` },
               { text: `💬 Chat`, url: `https://t.me/${COMMUNITY_USERNAME.replace(/^@/, '')}` },
             ],
+            [{ text: '✅ Obunani tekshirish', callback_data: 'check_subs' }],
           ],
         };
 
@@ -658,11 +891,16 @@ async function handleBotMessage(msg: any): Promise<void> {
       }
 
       const directGameUrl = buildGameUrlWithRef(`tg_${userId}`);
-      const welcomeText =
-        `👋 <b>Assalomu alaykum, ${safeName}!</b>\n\n` +
-        `🪙 <b>Lenzy Coin</b> — Telegramdagi yangi avlod kripto-kliker va Web3 mini-o'yiniga xush kelibsiz!\n\n` +
+      const isEventLive = Date.now() < CHRISTMAS_EVENT_END_MS;
+      const welcomeText = isEventLive
+        ? `❄️ <b>Assalomu alaykum, ${safeName}!</b>\n\n` +
+          `🎄 <b>Qishki Event boshlandi!</b> Muzlagan tanga va qorli atmosfera bilan <b>Lenzy Coin</b> o'yiniga xush kelibsiz! <i>(1-yanvargacha)</i>\n\n`
+        : `🪙 <b>Assalomu alaykum, ${safeName}!</b>\n\n` +
+          `<b>Lenzy Coin</b> o'yiniga xush kelibsiz!\n\n`;
+      const welcomeBody =
+        welcomeText +
         `⚡ <b>O'yinda sizni nimalar kutmoqda:</b>\n` +
-        `• 👆 <b>Tap qiling:</b> Oltin tangalar to'plang\n` +
+        `• 👆 <b>Tap qiling:</b> Oltin tangalar va sovg'a bonuslari\n` +
         `• 🚀 <b>Boostlar:</b> Kuch va energiyani oshiring\n` +
         `• 🤖 <b>Avto-bot:</b> Oflayn paytda ham passiv daromad\n` +
         `• 🏆 <b>Ligalar:</b> Bronzadan Lenzy Afsonasigacha\n` +
@@ -679,10 +917,11 @@ async function handleBotMessage(msg: any): Promise<void> {
             { text: `📢 Kanal`, url: `https://t.me/${CHANNEL_USERNAME.replace(/^@/, '')}` },
             { text: `💬 Chat`, url: `https://t.me/${COMMUNITY_USERNAME.replace(/^@/, '')}` },
           ],
+          [{ text: '✅ Obunani tekshirish', callback_data: 'check_subs' }],
         ],
       };
 
-      await sendBannerWithFallback(chatId, welcomeText, keyboard);
+      await sendBannerWithFallback(chatId, welcomeBody, keyboard);
       return;
     }
 
@@ -834,27 +1073,77 @@ async function handleBotMessage(msg: any): Promise<void> {
         return;
       }
 
+      const [chAdmin, grAdmin] = await Promise.all([
+        checkBotAdminInChat(CHANNEL_USERNAME),
+        checkBotAdminInChat(COMMUNITY_USERNAME),
+      ]);
+
+      const { text: adminText, replyMarkup } = buildAdminPanelPayload(userId, chAdmin, grAdmin);
+      await sendHtmlMessage(chatId, adminText, replyMarkup);
+      return;
+    }
+
+    if (command === 'elon' || command === 'broadcast' || command === 'notify') {
+      if (!isBotAdmin(username)) {
+        await sendHtmlMessage(
+          chatId,
+          `⛔ <b>Ruxsat yo'q.</b>\nBu buyruq faqat rasmiy bot adminlari (@lenzy_dev, @Real_lenzy) uchun.`
+        );
+        return;
+      }
+
+      if (msg.chat.type !== 'private') {
+        await sendHtmlMessage(chatId, `ℹ️ E'lon yuborish uchun bu buyruqni botning shaxsiy chatida yozing.`);
+        return;
+      }
+
+      if (!rawArg) {
+        pendingBroadcasts.set(userId, { stage: 'awaiting_text', createdAt: Date.now() });
+        await sendHtmlMessage(
+          chatId,
+          `📢 <b>E'lon (Notification) yuborish</b>\n\n` +
+            `Barcha bot foydalanuvchilariga yubormoqchi bo'lgan xabar matnini yuboring:\n\n` +
+            `<i>Bekor qilish uchun /cancel yozing.</i>`,
+          {
+            inline_keyboard: [[{ text: '❌ Bekor qilish', callback_data: 'admin_broadcast_cancel' }]],
+          }
+        );
+        return;
+      }
+
+      const trimmed = rawArg.slice(0, 3500);
+      const recipients = await fsListAllBotTelegramIds();
+      pendingBroadcasts.set(userId, { stage: 'awaiting_confirm', text: trimmed, createdAt: Date.now() });
       await sendHtmlMessage(
         chatId,
-        `👑 <b>Lenzy Coin Admin Paneli</b>\n\n` +
-          `• 🤖 Bot: @${escapeHtml(cachedBotUsername)}\n` +
-          `• 🟢 Holat: <b>24/7 Faol</b>\n` +
-          `• ⏱ Ish vaqti: <b>${formatUptime(serverStartedAt)}</b>\n` +
-          `• 🌐 O'yin havolasi: <code>${escapeHtml(GAME_URL)}</code>\n` +
-          `• 📢 Kanal: ${CHANNEL_USERNAME}\n` +
-          `• 💬 Chat: ${COMMUNITY_USERNAME}\n` +
-          `• 👑 Adminlar: @lenzy_dev, @Real_lenzy`,
+        `👁 <b>E'lon ko'rinishi (Qabul qiluvchilar: ${recipients.length} ta):</b>\n\n` +
+          `──────────────\n` +
+          `${formatBroadcastHtml(trimmed)}\n` +
+          `──────────────\n\n` +
+          `<i>Barcha foydalanuvchilarga yuborilsinmi?</i>`,
         {
           inline_keyboard: [
-            [{ text: "🎮 O'yin ichidagi Admin Panel", web_app: { url: buildGameUrlWithRef(`tg_${userId}`) } }],
-            [{ text: '🔄 Obuna tekshiruvini sinash', callback_data: 'check_subs' }],
+            [{ text: `✅ Barchaga yuborish (${recipients.length} ta)`, callback_data: 'admin_broadcast_confirm' }],
+            [{ text: '❌ Bekor qilish', callback_data: 'admin_broadcast_cancel' }],
           ],
         }
       );
       return;
     }
 
+    if (command === 'cancel') {
+      if (pendingBroadcasts.delete(userId)) {
+        await sendHtmlMessage(chatId, `❌ E'lon yuborish bekor qilindi.`);
+      } else {
+        await sendHtmlMessage(chatId, `ℹ️ Bekor qilinadigan amal yo'q.`);
+      }
+      return;
+    }
+
     if (command === 'help') {
+      const adminLine = isBotAdmin(username)
+        ? `\n🛡 <b>Admin buyruqlari:</b>\n/admin — Admin paneli\n/elon &lt;matn&gt; — Barchaga e'lon yuborish\n/cancel — Amalni bekor qilish\n`
+        : '';
       await sendHtmlMessage(
         chatId,
         `ℹ️ <b>Lenzy Coin Qo'llanma:</b>\n\n` +
@@ -866,8 +1155,9 @@ async function handleBotMessage(msg: any): Promise<void> {
           `/channel — Rasmiy kanal (${CHANNEL_USERNAME})\n` +
           `/community — Hamjamiyat chati (${COMMUNITY_USERNAME})\n` +
           `/stats — Holat va shaxsiy ID\n` +
-          `/admins — Rasmiy bot adminlari\n\n` +
-          `👑 <b>Adminlar:</b> @lenzy_dev | @Real_lenzy`,
+          `/admins — Rasmiy bot adminlari\n` +
+          adminLine +
+          `\n👑 <b>Adminlar:</b> @lenzy_dev | @Real_lenzy`,
         {
           inline_keyboard: [
             [{ text: "🎮 O'yinni boshlash", web_app: { url: buildGameUrlWithRef(`tg_${userId}`) } }],
@@ -886,13 +1176,40 @@ async function handleBotMessage(msg: any): Promise<void> {
     return;
   }
 
+  // Handle pending admin broadcast text input (strictly verified admin only)
+  if (msg.chat.type === 'private' && isBotAdmin(username)) {
+    const pending = pendingBroadcasts.get(userId);
+    if (pending && Date.now() - pending.createdAt > 5 * 60 * 1000) {
+      pendingBroadcasts.delete(userId);
+    } else if (pending && pending.stage === 'awaiting_text') {
+      const trimmed = text.slice(0, 3500);
+      const recipients = await fsListAllBotTelegramIds();
+      pendingBroadcasts.set(userId, { stage: 'awaiting_confirm', text: trimmed, createdAt: Date.now() });
+      await sendHtmlMessage(
+        chatId,
+        `👁 <b>E'lon ko'rinishi (Qabul qiluvchilar: ${recipients.length} ta):</b>\n\n` +
+          `──────────────\n` +
+          `${formatBroadcastHtml(trimmed)}\n` +
+          `──────────────\n\n` +
+          `<i>Barcha foydalanuvchilarga yuborilsinmi?</i>`,
+        {
+          inline_keyboard: [
+            [{ text: `✅ Barchaga yuborish (${recipients.length} ta)`, callback_data: 'admin_broadcast_confirm' }],
+            [{ text: '❌ Bekor qilish', callback_data: 'admin_broadcast_cancel' }],
+          ],
+        }
+      );
+      return;
+    }
+  }
+
   // Non-command private messages get a clean quick-action card
   if (msg.chat.type === 'private') {
     const myRefLink = `https://t.me/${cachedBotUsername}?start=ref_tg_${userId}`;
     const shareUrl = buildShareUrl(myRefLink, `Lenzy Coin o'yiniga qo'shiling va +10,000 bonus tanga oling!`);
     await sendHtmlMessage(
       chatId,
-      `🪙 <b>Lenzy Coin</b> o'yiniga xush kelibsiz!\nPastdagi tugmalardan foydalaning:`,
+      `❄️ <b>Lenzy Coin</b> o'yiniga xush kelibsiz!\nPastdagi tugmalardan foydalaning:`,
       {
         inline_keyboard: [
           [{ text: "🎮 O'yinni boshlash (Play)", web_app: { url: buildGameUrlWithRef(`tg_${userId}`) } }],
@@ -903,6 +1220,80 @@ async function handleBotMessage(msg: any): Promise<void> {
   }
 }
 
+async function handleMyChatMember(update: any): Promise<void> {
+  if (!update?.chat || !update?.new_chat_member) return;
+  const chat = update.chat;
+  const chatUsername = chat.username ? `@${String(chat.username).toLowerCase()}` : '';
+  const status = String(update.new_chat_member.status || '');
+  const isAdmin = status === 'administrator' || status === 'creator';
+
+  if (chatUsername) {
+    botChatState.set(chatUsername, {
+      chatId: chat.id,
+      title: chat.title,
+      isAdmin,
+      status,
+      updatedAt: Date.now(),
+    });
+    console.log(
+      `📢 Bot holati yangilandi (${chatUsername} / ${chat.id}): ${isAdmin ? 'ADMIN ✅' : status}`
+    );
+  }
+}
+
+function buildAdminPanelPayload(
+  userId: number | string,
+  chAdmin: { username: string; botIsAdmin: boolean; status: string },
+  grAdmin: { username: string; botIsAdmin: boolean; status: string }
+) {
+  const missingHint =
+    !chAdmin.botIsAdmin || !grAdmin.botIsAdmin
+      ? `\n💡 <i>Botni kanalga oddiy a'zo qilib qo'shib bo'lmaydi — uni <b>Administrator</b> qilib qo'shish kerak. Quyidagi tayyor tugmadan foydalaning!</i>\n`
+      : '';
+
+  const text =
+    `👑 <b>Lenzy Coin Admin Paneli</b>\n\n` +
+    `• 🤖 Bot: @${escapeHtml(cachedBotUsername)}\n` +
+    `• 🟢 Holat: <b>24/7 Faol</b>\n` +
+    `• ⏱ Ish vaqti: <b>${formatUptime(serverStartedAt)}</b>\n` +
+    `• 🌐 O'yin havolasi: <code>${escapeHtml(GAME_URL)}</code>\n` +
+    `• 📢 Kanal (${CHANNEL_USERNAME}): ${chAdmin.botIsAdmin ? '✅ Admin' : '⚠️ Admin emas'}\n` +
+    `• 💬 Chat (${COMMUNITY_USERNAME}): ${grAdmin.botIsAdmin ? '✅ Admin' : '⚠️ Admin emas'}\n` +
+    `• 👑 Adminlar: @lenzy_dev, @Real_lenzy` +
+    missingHint +
+    `\n<i>⏱ Yangilandi: ${formatCheckTime()}</i>`;
+
+  const buttons: Array<Array<Record<string, any>>> = [];
+  if (!chAdmin.botIsAdmin) {
+    buttons.push([
+      {
+        text: `➕ Kanalga admin qilish (${CHANNEL_USERNAME})`,
+        url: `https://t.me/${cachedBotUsername}?startchannel&admin=manage_chat+invite_users+post_messages`,
+      },
+    ]);
+  }
+  if (!grAdmin.botIsAdmin) {
+    buttons.push([
+      {
+        text: `➕ Chatga admin qilish (${COMMUNITY_USERNAME})`,
+        url: `https://t.me/${cachedBotUsername}?startgroup&admin=manage_chat+invite_users`,
+      },
+    ]);
+  }
+  buttons.push([
+    { text: "📢 E'lon yuborish (Barchaga)", callback_data: 'admin_broadcast_start' },
+  ]);
+  buttons.push([
+    { text: "🎮 O'yin ichidagi Admin Panel", web_app: { url: buildGameUrlWithRef(`tg_${userId}`) } },
+  ]);
+  buttons.push([
+    { text: '🔄 Kanal/Chat admin holatini tekshirish', callback_data: 'admin_check_bot' },
+  ]);
+  buttons.push([{ text: '✅ Obuna tekshiruvini sinash', callback_data: 'check_subs' }]);
+
+  return { text, replyMarkup: { inline_keyboard: buttons } };
+}
+
 async function handleCallbackQuery(query: any): Promise<void> {
   if (!query || !query.id) return;
   try {
@@ -910,6 +1301,7 @@ async function handleCallbackQuery(query: any): Promise<void> {
       const userId = query.from.id;
       const chatId = query.message?.chat?.id ?? userId;
       const messageId = query.message?.message_id;
+      const isPhotoMsg = Boolean(query.message?.photo && query.message.photo.length > 0);
 
       const [ch, gr] = await Promise.all([
         checkUserSubscription(CHANNEL_USERNAME, userId),
@@ -919,8 +1311,8 @@ async function handleCallbackQuery(query: any): Promise<void> {
       const text = formatSubStatusText(ch, gr);
       const replyMarkup = getSubCheckKeyboard(userId, ch.isMember, gr.isMember);
 
-      if (messageId) {
-        await tgCall('editMessageText', {
+      if (messageId && !isPhotoMsg) {
+        const editRes = await tgCall('editMessageText', {
           chat_id: chatId,
           message_id: messageId,
           text,
@@ -928,12 +1320,176 @@ async function handleCallbackQuery(query: any): Promise<void> {
           disable_web_page_preview: true,
           reply_markup: replyMarkup,
         });
+        if (!editRes.ok && !String(editRes.description || '').toLowerCase().includes('message is not modified')) {
+          await sendHtmlMessage(chatId, text, replyMarkup);
+        }
+      } else {
+        await sendHtmlMessage(chatId, text, replyMarkup);
+      }
+
+      const bothOk = ch.isMember && gr.isMember;
+      const needsAdmin = Boolean(ch.needsBotAdmin || gr.needsBotAdmin);
+      const alertText = bothOk
+        ? "🎉 Ikkala obuna tasdiqlandi! +40,000 tangani o'yinda oling!"
+        : needsAdmin
+        ? `⚠️ Bot hali kanal/chatda admin emas. Adminlar (@lenzy_dev, @Real_lenzy) botni admin qilishlari kerak.`
+        : "⚠️ Siz hali kanal va chatga to'liq a'zo emassiz!";
+
+      await tgCall('answerCallbackQuery', {
+        callback_query_id: query.id,
+        text: alertText,
+        show_alert: !bothOk,
+      });
+      return;
+    }
+
+    if (query.data === 'admin_check_bot') {
+      const userId = query.from.id;
+      const username = query.from?.username ? String(query.from.username) : '';
+      if (!isBotAdmin(username)) {
+        await tgCall('answerCallbackQuery', {
+          callback_query_id: query.id,
+          text: "⛔ Faqat rasmiy adminlar uchun!",
+          show_alert: true,
+        });
+        return;
+      }
+
+      const [chAdmin, grAdmin] = await Promise.all([
+        checkBotAdminInChat(CHANNEL_USERNAME),
+        checkBotAdminInChat(COMMUNITY_USERNAME),
+      ]);
+
+      const { text, replyMarkup } = buildAdminPanelPayload(userId, chAdmin, grAdmin);
+
+      if (query.message?.message_id) {
+        const editRes = await tgCall('editMessageText', {
+          chat_id: query.message.chat.id,
+          message_id: query.message.message_id,
+          text,
+          parse_mode: 'HTML',
+          disable_web_page_preview: true,
+          reply_markup: replyMarkup,
+        });
+        if (!editRes.ok && !String(editRes.description || '').toLowerCase().includes('message is not modified')) {
+          await sendHtmlMessage(query.message.chat.id, text, replyMarkup);
+        }
       }
 
       await tgCall('answerCallbackQuery', {
         callback_query_id: query.id,
-        text: ch.isMember && gr.isMember ? '✅ Tasdiqlandi!' : '🔄 Tekshirildi!',
+        text:
+          chAdmin.botIsAdmin && grAdmin.botIsAdmin
+            ? '✅ Bot ikkala joyda ham Admin!'
+            : `Kanal: ${chAdmin.botIsAdmin ? '✅' : '❌'} | Chat: ${grAdmin.botIsAdmin ? '✅' : '❌'}`,
+        show_alert: !(chAdmin.botIsAdmin && grAdmin.botIsAdmin),
       });
+      return;
+    }
+
+    if (
+      query.data === 'admin_broadcast_start' ||
+      query.data === 'admin_broadcast_confirm' ||
+      query.data === 'admin_broadcast_cancel'
+    ) {
+      const userId = query.from.id;
+      const username = query.from?.username ? String(query.from.username) : '';
+      if (!isBotAdmin(username)) {
+        await tgCall('answerCallbackQuery', {
+          callback_query_id: query.id,
+          text: "⛔ Faqat @lenzy_dev va @Real_lenzy uchun!",
+          show_alert: true,
+        });
+        return;
+      }
+
+      const chatId = query.message?.chat?.id ?? userId;
+
+      if (query.data === 'admin_broadcast_cancel') {
+        pendingBroadcasts.delete(userId);
+        if (query.message?.message_id) {
+          await tgCall('editMessageText', {
+            chat_id: chatId,
+            message_id: query.message.message_id,
+            text: `❌ E'lon yuborish bekor qilindi.`,
+            parse_mode: 'HTML',
+          });
+        }
+        await tgCall('answerCallbackQuery', { callback_query_id: query.id, text: 'Bekor qilindi' });
+        return;
+      }
+
+      if (query.data === 'admin_broadcast_start') {
+        pendingBroadcasts.set(userId, { stage: 'awaiting_text', createdAt: Date.now() });
+        await sendHtmlMessage(
+          chatId,
+          `📢 <b>E'lon (Notification) yuborish</b>\n\n` +
+            `Barcha bot foydalanuvchilariga yubormoqchi bo'lgan xabar matnini yozing:\n\n` +
+            `<i>Bekor qilish uchun /cancel yozing.</i>`,
+          {
+            inline_keyboard: [[{ text: '❌ Bekor qilish', callback_data: 'admin_broadcast_cancel' }]],
+          }
+        );
+        await tgCall('answerCallbackQuery', { callback_query_id: query.id, text: 'Xabar matnini yuboring' });
+        return;
+      }
+
+      // admin_broadcast_confirm
+      const pending = pendingBroadcasts.get(userId);
+      if (!pending || pending.stage !== 'awaiting_confirm' || !pending.text) {
+        pendingBroadcasts.delete(userId);
+        await tgCall('answerCallbackQuery', {
+          callback_query_id: query.id,
+          text: "⚠️ E'lon topilmadi yoki muddati tugagan. /elon dan qayta boshlang.",
+          show_alert: true,
+        });
+        return;
+      }
+
+      if (isBroadcastRunning) {
+        await tgCall('answerCallbackQuery', {
+          callback_query_id: query.id,
+          text: '⏳ Boshqa e\'lon hozir yuborilmoqda. Biroz kuting.',
+          show_alert: true,
+        });
+        return;
+      }
+
+      const messageText = pending.text;
+      pendingBroadcasts.delete(userId);
+
+      await tgCall('answerCallbackQuery', {
+        callback_query_id: query.id,
+        text: "📤 E'lon yuborish boshlandi...",
+      });
+
+      if (query.message?.message_id) {
+        await tgCall('editMessageText', {
+          chat_id: chatId,
+          message_id: query.message.message_id,
+          text: `⏳ <b>E'lon barcha foydalanuvchilarga yuborilmoqda...</b>`,
+          parse_mode: 'HTML',
+        });
+      }
+
+      const result = await runBotBroadcast(messageText);
+      const reportText =
+        `✅ <b>E'lon yuborish yakunlandi!</b>\n\n` +
+        `• 👥 Jami qabul qiluvchilar: <b>${result.total} ta</b>\n` +
+        `• 📨 Muvaffaqiyatli yuborildi: <b>${result.sent} ta</b>\n` +
+        `• 🚫 Botni bloklagan: <b>${result.blocked} ta</b>\n` +
+        `• ⚠️ Xatolik: <b>${result.failed} ta</b>`;
+
+      if (query.message?.message_id) {
+        await tgCall('editMessageText', {
+          chat_id: chatId,
+          message_id: query.message.message_id,
+          text: reportText,
+          parse_mode: 'HTML',
+        });
+      } else {
+        await sendHtmlMessage(chatId, reportText);
+      }
       return;
     }
 
@@ -944,8 +1500,9 @@ async function handleCallbackQuery(query: any): Promise<void> {
 }
 
 async function configureBotProfile(): Promise<boolean> {
-  const me = await tgCall<{ username?: string; first_name?: string }>('getMe');
+  const me = await tgCall<{ id?: number; username?: string; first_name?: string }>('getMe');
   if (me.ok && me.result?.username) {
+    cachedBotId = me.result.id || null;
     cachedBotUsername = me.result.username;
     botOnline = true;
     console.log(`🤖 Lenzy Coin bot ulandi: @${cachedBotUsername} (${me.result.first_name || 'Bot'})`);
@@ -978,6 +1535,7 @@ async function configureBotProfile(): Promise<boolean> {
       { command: 'stats', description: '📊 Holat va Telegram ID' },
       { command: 'help', description: "ℹ️ Qo'llanma" },
       { command: 'admin', description: '🛡 Admin paneli' },
+      { command: 'elon', description: "📢 E'lon yuborish (Admin)" },
     ],
   });
   return true;
@@ -1011,7 +1569,7 @@ async function startBotPollingLoop(): Promise<void> {
       {
         offset: updateOffset,
         timeout: 25,
-        allowed_updates: ['message', 'callback_query'],
+        allowed_updates: ['message', 'callback_query', 'my_chat_member'],
       },
       35000,
       activePollAbort.signal
@@ -1056,6 +1614,10 @@ async function startBotPollingLoop(): Promise<void> {
         handleCallbackQuery(update.callback_query).catch((err) =>
           console.warn('callback handler error:', sanitizeError(err))
         );
+      } else if (update.my_chat_member) {
+        handleMyChatMember(update.my_chat_member).catch((err) =>
+          console.warn('my_chat_member handler error:', sanitizeError(err))
+        );
       }
     }
   }
@@ -1067,6 +1629,27 @@ async function startBotPollingLoop(): Promise<void> {
 const app = express();
 app.disable('x-powered-by');
 app.use(express.json({ limit: '16kb' }));
+app.use('/api', (req: Request, res: Response, next) => {
+  const origin = String(req.headers.origin || '');
+  if (
+    origin &&
+    (origin === 'https://lenzycoin.vercel.app' ||
+      origin.endsWith('.run.app') ||
+      origin.includes('localhost') ||
+      origin.includes('127.0.0.1') ||
+      origin === 'https://web.telegram.org')
+  ) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+  }
+  res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  if (req.method === 'OPTIONS') {
+    res.status(204).end();
+    return;
+  }
+  next();
+});
 
 app.get('/api/health', (_req: Request, res: Response) => {
   res.json({
@@ -1100,43 +1683,26 @@ app.get('/api/bot-diagnostics', async (_req: Request, res: Response) => {
     return;
   }
 
-  const [me, wh] = await Promise.all([
-    tgCall<{ id?: number; username?: string }>('getMe'),
+  const [me, wh, channel, community] = await Promise.all([
+    tgCall<{
+      id?: number;
+      username?: string;
+      can_join_groups?: boolean;
+      can_read_all_group_messages?: boolean;
+    }>('getMe'),
     tgCall<{ url?: string; pending_update_count?: number }>('getWebhookInfo'),
+    checkBotAdminInChat(CHANNEL_USERNAME),
+    checkBotAdminInChat(COMMUNITY_USERNAME),
   ]);
 
-  const botId = me.result?.id;
-  const checkChat = async (chat: string) => {
-    if (!botId) return { username: chat, botIsAdmin: false, status: 'unknown' };
-    const r = await tgCall<{ status?: string }>('getChatMember', {
-      chat_id: chat,
-      user_id: botId,
-    });
-    if (!r.ok || !r.result) {
-      return {
-        username: chat,
-        botIsAdmin: false,
-        status: 'error',
-        detail: r.description || 'unverified',
-      };
-    }
-    const status = String(r.result.status || '');
-    return {
-      username: chat,
-      botIsAdmin: status === 'administrator' || status === 'creator',
-      status,
-    };
-  };
-
-  const [channel, community] = await Promise.all([
-    checkChat(CHANNEL_USERNAME),
-    checkChat(COMMUNITY_USERNAME),
-  ]);
+  if (me.result?.id) cachedBotId = me.result.id;
 
   res.json({
     botConfigured: true,
     botOnline,
     botUsername: me.result?.username || cachedBotUsername,
+    canJoinGroups: me.result?.can_join_groups,
+    canReadAllGroupMessages: me.result?.can_read_all_group_messages,
     gameUrl: GAME_URL,
     webhookCleared: !wh.result?.url,
     pendingUpdates: wh.result?.pending_update_count || 0,
@@ -1220,8 +1786,8 @@ app.post('/api/promo/redeem', async (req: Request, res: Response) => {
     userId?: unknown;
   };
 
-  const cleanUserId = String(userId || '').trim();
-  const cleanCode = String(code || '').trim().toUpperCase();
+  const cleanUserId = String(userId || '').replace(/[\s\u200B-\u200D\uFEFF]+/g, '');
+  const cleanCode = String(code || '').replace(/[\s\u200B-\u200D\uFEFF]+/g, '').toUpperCase();
 
   if (!/^[a-zA-Z0-9_-]{3,64}$/.test(cleanUserId)) {
     res.status(400).json({ ok: false, message: "Foydalanuvchi aniqlanmadi. Sahifani yangilab qayta urining." });
@@ -1233,14 +1799,14 @@ app.post('/api/promo/redeem', async (req: Request, res: Response) => {
     return;
   }
 
-  // Simple per-user rate limiting (max 10 attempts per minute)
+  // Simple per-user rate limiting (max 15 attempts per minute)
   const now = Date.now();
   const bucket = promoAttempts.get(cleanUserId);
   if (!bucket || now - bucket.windowStart > 60_000) {
     if (promoAttempts.size > 5000) promoAttempts.clear();
     promoAttempts.set(cleanUserId, { count: 1, windowStart: now });
   } else {
-    if (bucket.count >= 10) {
+    if (bucket.count >= 15) {
       res.status(429).json({ ok: false, message: "Juda ko'p urinish. 1 daqiqadan so'ng qayta urinib ko'ring." });
       return;
     }
@@ -1261,25 +1827,83 @@ app.post('/api/promo/redeem', async (req: Request, res: Response) => {
     return;
   }
 
+  if (cleanCode === 'CHRISTMAS' && Date.now() >= CHRISTMAS_EVENT_END_MS) {
+    res.status(403).json({ ok: false, message: "Bu promo kod muddati tugagan." });
+    return;
+  }
+
   if (!FS_BASE_URL || !FS_DOC_PREFIX) {
     res.status(500).json({ ok: false, message: "Server bazasi sozlanmagan." });
     return;
   }
 
-  const userDoc = await fsGetUser(cleanUserId);
-  if (!userDoc || !userDoc.exists) {
-    res.status(404).json({ ok: false, message: "Avval o'yinga kiring va qayta urinib ko'ring." });
-    return;
+  // Retry once on transient Firestore read failure
+  let userDoc = await fsGetUser(cleanUserId);
+  if (userDoc === null) {
+    await sleep(300);
+    userDoc = await fsGetUser(cleanUserId);
   }
-
-  const alreadyUsed = fsGetStringArray(userDoc.fields.usedPromoCodes);
-  if (alreadyUsed.includes(cleanCode)) {
-    res.status(409).json({ ok: false, message: "Siz bu promo koddan allaqachon foydalangansiz." });
+  if (userDoc === null) {
+    res.status(503).json({ ok: false, message: "Baza bilan bog'lanishda xatolik. Birozdan so'ng qayta urining." });
     return;
   }
 
   const rewardCoins = promo.rewardCoins;
   const rewardEnergy = promo.rewardEnergy || 0;
+
+  // Fresh player whose doc hasn't finished initial sync yet: create & credit atomically
+  if (!userDoc.exists) {
+    try {
+      const upsertParams = new URLSearchParams({ key: FS_API_KEY });
+      upsertParams.append('updateMask.fieldPaths', 'userId');
+      upsertParams.append('updateMask.fieldPaths', 'coins');
+      upsertParams.append('updateMask.fieldPaths', 'totalEarnedCoins');
+      upsertParams.append('updateMask.fieldPaths', 'usedPromoCodes');
+      upsertParams.append('updateMask.fieldPaths', 'lastActiveTimestamp');
+      const upsertRes = await fetch(
+        `${FS_BASE_URL}/users/${encodeURIComponent(cleanUserId)}?${upsertParams.toString()}`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            fields: {
+              userId: { stringValue: cleanUserId },
+              coins: { integerValue: String(rewardCoins) },
+              totalEarnedCoins: { integerValue: String(rewardCoins) },
+              usedPromoCodes: { arrayValue: { values: [{ stringValue: cleanCode }] } },
+              lastActiveTimestamp: { integerValue: String(Date.now()) },
+            },
+          }),
+        }
+      );
+      if (!upsertRes.ok) {
+        const errText = await upsertRes.text().catch(() => '');
+        console.error('Promo upsert failed:', upsertRes.status, errText.slice(0, 300));
+        res.status(500).json({ ok: false, message: "Promo kodni faollashtirishda xatolik yuz berdi." });
+        return;
+      }
+      res.json({
+        ok: true,
+        rewardCoins,
+        rewardEnergy,
+        updatedCoins: rewardCoins,
+        updatedTotalEarnedCoins: rewardCoins,
+        code: cleanCode,
+        message: `🎉 Promo kod qabul qilindi! +${rewardCoins.toLocaleString('uz-UZ')} tanga qo'shildi.`,
+      });
+      return;
+    } catch (err) {
+      console.error('Promo upsert error:', err);
+      res.status(500).json({ ok: false, message: "Server bilan aloqa uzildi. Qayta urinib ko'ring." });
+      return;
+    }
+  }
+
+  const alreadyUsed = fsGetStringArray(userDoc.fields.usedPromoCodes);
+  if (alreadyUsed.some((c) => c.toUpperCase() === cleanCode)) {
+    res.status(409).json({ ok: false, message: "Siz bu promo koddan allaqachon foydalangansiz." });
+    return;
+  }
 
   try {
     const commitRes = await fetch(`${FS_BASE_URL}:commit?key=${encodeURIComponent(FS_API_KEY)}`, {
@@ -1305,7 +1929,55 @@ app.post('/api/promo/redeem', async (req: Request, res: Response) => {
       }),
     });
 
-    if (!commitRes.ok) {
+    if (commitRes.ok) {
+      const commitData = await commitRes.json().catch(() => null);
+      const transforms = commitData?.writeResults?.[0]?.transformResults;
+      const updatedCoins = transforms?.[0] ? Math.round(fsGetNumber(transforms[0])) : undefined;
+      const updatedTotalEarnedCoins = transforms?.[1] ? Math.round(fsGetNumber(transforms[1])) : undefined;
+
+      res.json({
+        ok: true,
+        rewardCoins,
+        rewardEnergy,
+        updatedCoins,
+        updatedTotalEarnedCoins,
+        code: cleanCode,
+        message: `🎉 Promo kod qabul qilindi! +${rewardCoins.toLocaleString('uz-UZ')} tanga qo'shildi.`,
+      });
+      return;
+    }
+
+    const commitErrText = await commitRes.text().catch(() => '');
+    console.error('Promo commit failed, trying PATCH fallback:', commitRes.status, commitErrText.slice(0, 300));
+
+    // Fallback PATCH using read document values
+    const nextCoins = Math.max(0, Math.round(fsGetNumber(userDoc.fields.coins) + rewardCoins));
+    const nextTotal = Math.max(0, Math.round(fsGetNumber(userDoc.fields.totalEarnedCoins) + rewardCoins));
+    const nextUsed = Array.from(new Set([...alreadyUsed, cleanCode]));
+
+    const patchParams = new URLSearchParams({ key: FS_API_KEY });
+    patchParams.append('updateMask.fieldPaths', 'coins');
+    patchParams.append('updateMask.fieldPaths', 'totalEarnedCoins');
+    patchParams.append('updateMask.fieldPaths', 'usedPromoCodes');
+
+    const patchRes = await fetch(
+      `${FS_BASE_URL}/users/${encodeURIComponent(cleanUserId)}?${patchParams.toString()}`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          fields: {
+            coins: { integerValue: String(nextCoins) },
+            totalEarnedCoins: { integerValue: String(nextTotal) },
+            usedPromoCodes: { arrayValue: { values: nextUsed.map((c) => ({ stringValue: c })) } },
+          },
+        }),
+      }
+    );
+
+    if (!patchRes.ok) {
+      const patchErrText = await patchRes.text().catch(() => '');
+      console.error('Promo PATCH fallback failed:', patchRes.status, patchErrText.slice(0, 300));
       res.status(500).json({ ok: false, message: "Promo kodni faollashtirishda xatolik yuz berdi." });
       return;
     }
@@ -1314,10 +1986,13 @@ app.post('/api/promo/redeem', async (req: Request, res: Response) => {
       ok: true,
       rewardCoins,
       rewardEnergy,
+      updatedCoins: nextCoins,
+      updatedTotalEarnedCoins: nextTotal,
       code: cleanCode,
       message: `🎉 Promo kod qabul qilindi! +${rewardCoins.toLocaleString('uz-UZ')} tanga qo'shildi.`,
     });
-  } catch {
+  } catch (err) {
+    console.error('Promo redeem error:', err);
     res.status(500).json({ ok: false, message: "Server bilan aloqa uzildi. Qayta urinib ko'ring." });
   }
 });
@@ -1375,6 +2050,46 @@ app.post('/api/referral/notify', async (req: Request, res: Response) => {
   ).catch(() => {});
 
   res.json({ ok: true });
+});
+
+app.post('/api/admin/broadcast', async (req: Request, res: Response) => {
+  const { username, message } = (req.body || {}) as {
+    username?: unknown;
+    message?: unknown;
+  };
+
+  if (!isBotAdmin(typeof username === 'string' ? username : '')) {
+    res.status(403).json({
+      ok: false,
+      message: "Ruxsat yo'q. Bu amal faqat @lenzy_dev va @Real_lenzy uchun.",
+    });
+    return;
+  }
+
+  const text = String(message || '').trim();
+  if (!text) {
+    res.status(400).json({ ok: false, message: "E'lon matnini kiriting." });
+    return;
+  }
+  if (text.length > 3500) {
+    res.status(400).json({ ok: false, message: "E'lon matni 3500 belgidan oshmasligi kerak." });
+    return;
+  }
+  if (!BOT_TOKEN) {
+    res.status(503).json({ ok: false, message: "Bot token sozlanmagan." });
+    return;
+  }
+  if (isBroadcastRunning) {
+    res.status(409).json({ ok: false, message: "Hozir boshqa e'lon yuborilmoqda. Biroz kuting." });
+    return;
+  }
+
+  const result = await runBotBroadcast(text);
+  res.json({
+    ok: true,
+    ...result,
+    message: `E'lon yuborildi: ${result.sent}/${result.total} ta (bloklagan: ${result.blocked}, xato: ${result.failed}).`,
+  });
 });
 
 async function startServer() {

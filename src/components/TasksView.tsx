@@ -11,7 +11,12 @@ interface TasksViewProps {
   gameState: UserGameState;
   onClaimTask: (taskId: string, rewardCoins: number, rewardEnergy?: number) => void;
   onUpdateTask: (taskId: string, updates: Partial<TaskItem>) => void;
-  onPromoRedeemed?: (rewardCoins: number, rewardEnergy?: number) => void;
+  onPromoRedeemed?: (
+    rewardCoins: number,
+    rewardEnergy?: number,
+    updatedCoins?: number,
+    updatedTotalEarnedCoins?: number
+  ) => void;
   onNavigateTab?: (tab: 'tap' | 'boosts' | 'tasks' | 'friends' | 'leaderboard') => void;
   onOpenDailyBonus?: () => void;
 }
@@ -37,7 +42,7 @@ export const TasksView: React.FC<TasksViewProps> = ({
 
   const handleRedeemPromo = async (e: React.FormEvent) => {
     e.preventDefault();
-    const trimmed = promoCodeInput.trim();
+    const trimmed = promoCodeInput.replace(/[\s\u200B-\u200D\uFEFF]+/g, '');
     if (!trimmed) {
       setPromoFeedback({ text: 'Promo kodni kiriting.', isError: true });
       return;
@@ -54,7 +59,12 @@ export const TasksView: React.FC<TasksViewProps> = ({
         triggerHaptic(gameState.vibrationEnabled, 30);
         confetti({ particleCount: 60, spread: 70, origin: { y: 0.55 } });
         if (onPromoRedeemed) {
-          onPromoRedeemed(result.rewardCoins || 0, result.rewardEnergy || 0);
+          onPromoRedeemed(
+            result.rewardCoins || 0,
+            result.rewardEnergy || 0,
+            result.updatedCoins,
+            result.updatedTotalEarnedCoins
+          );
         }
       } else {
         setPromoFeedback({ text: result.message, isError: true });
@@ -308,7 +318,7 @@ export const TasksView: React.FC<TasksViewProps> = ({
   return (
     <div className="relative z-10 flex-1 w-full max-w-md mx-auto px-4 pb-24 pt-2 overflow-y-auto space-y-4 select-none">
       {/* 1. Header Banner */}
-      <div className="bg-gradient-to-br from-black/55 via-stone-950/55 to-amber-950/25 backdrop-blur-md border border-amber-200/15 rounded-2xl p-4 shadow-xl shadow-black/40 text-center">
+      <div className="bg-gradient-to-br from-[#071322]/65 via-[#0a1d33]/55 to-sky-950/35 backdrop-blur-md border border-sky-200/20 rounded-2xl p-4 shadow-xl shadow-black/40 text-center">
         <div className="w-12 h-12 rounded-full bg-gradient-to-tr from-amber-500 to-yellow-300 p-0.5 mx-auto mb-2 flex items-center justify-center shadow-lg shadow-amber-500/20">
           <div className="w-full h-full rounded-full bg-[#0b0908] flex items-center justify-center">
             <Sparkles className="w-6 h-6 text-amber-300" />
@@ -381,14 +391,14 @@ export const TasksView: React.FC<TasksViewProps> = ({
         >
           <span className="flex items-center gap-1.5">
             <Send className="w-3.5 h-3.5" />
-            <span>Yangi promo kodlar @lenzycoin kanalida</span>
+            <span>Qishki Event: yangi promo kodlar @lenzycoin da</span>
           </span>
           <ArrowUpRight className="w-3.5 h-3.5 shrink-0" />
         </button>
       </div>
 
       {/* 2. Category Tabs */}
-      <div className="grid grid-cols-3 bg-black/50 backdrop-blur-md p-1 rounded-xl border border-amber-200/15 gap-1">
+      <div className="grid grid-cols-3 bg-[#071322]/55 backdrop-blur-md p-1 rounded-xl border border-sky-200/20 gap-1">
         <button
           onClick={() => setActiveTab('social')}
           className={`py-2 text-xs font-bold rounded-lg transition-all ${
@@ -436,7 +446,7 @@ export const TasksView: React.FC<TasksViewProps> = ({
                   ? 'bg-black/30 border-white/10 opacity-60'
                   : isReadyToClaim
                   ? 'bg-gradient-to-r from-black/60 to-amber-950/35 border-amber-400/45 shadow-md shadow-amber-500/15'
-                  : 'bg-black/48 border-amber-200/15'
+                  : 'bg-[#071322]/55 border-sky-200/20'
               }`}
             >
               <div className="flex items-center justify-between gap-3">
@@ -486,41 +496,47 @@ export const TasksView: React.FC<TasksViewProps> = ({
                     </button>
                   ) : (
                     <div className="flex items-center gap-1.5">
-                      {task.targetChatId && openedTaskIds[task.id] && task.actionUrl && (
+                      {task.targetChatId && task.actionUrl && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              soundEffects.playTap(gameState.soundEnabled);
+                              setOpenedTaskIds((prev) => ({ ...prev, [task.id]: true }));
+                              openExternalLink(task.actionUrl!);
+                            }}
+                            title="Kanal/chatni ochish"
+                            className="p-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-sky-300 active:scale-95 transition-all"
+                          >
+                            <ArrowUpRight className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => verifyTelegramTask(task, false)}
+                            className="px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1 active:scale-95 transition-all bg-amber-500 hover:bg-amber-400 text-slate-950 shadow-md shadow-amber-500/20"
+                          >
+                            <span>Tekshirish</span>
+                            <RefreshCw className="w-3 h-3" />
+                          </button>
+                        </>
+                      )}
+                      {!task.targetChatId && (
                         <button
-                          type="button"
-                          onClick={() => openExternalLink(task.actionUrl!)}
-                          title="Kanalni ochish"
-                          className="p-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 active:scale-95 transition-all"
+                          onClick={() => handleStartTask(task)}
+                          className="px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1 active:scale-95 transition-all bg-slate-800 hover:bg-slate-700/90 border border-slate-700 text-amber-300"
                         >
+                          <span>
+                            {task.type === 'daily_claim'
+                              ? 'Bonus olish'
+                              : task.type === 'invite'
+                              ? 'Taklif qilish'
+                              : task.type === 'tap_count' || task.type === 'level_reach'
+                              ? "O'ynash"
+                              : "Obuna bo'lish"}
+                          </span>
                           <ArrowUpRight className="w-3.5 h-3.5" />
                         </button>
                       )}
-                      <button
-                        onClick={() => handleStartTask(task)}
-                        className={`px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1 active:scale-95 transition-all ${
-                          task.targetChatId && openedTaskIds[task.id]
-                            ? 'bg-amber-500 hover:bg-amber-400 text-slate-950 shadow-md shadow-amber-500/20'
-                            : 'bg-slate-800 hover:bg-slate-700/90 border border-slate-700 text-amber-300'
-                        }`}
-                      >
-                        <span>
-                          {task.type === 'daily_claim'
-                            ? 'Bonus olish'
-                            : task.type === 'invite'
-                            ? 'Taklif qilish'
-                            : task.type === 'tap_count' || task.type === 'level_reach'
-                            ? "O'ynash"
-                            : task.targetChatId && openedTaskIds[task.id]
-                            ? 'Tekshirish'
-                            : "Obuna bo'lish"}
-                        </span>
-                        {task.targetChatId && openedTaskIds[task.id] ? (
-                          <RefreshCw className="w-3 h-3" />
-                        ) : (
-                          <ArrowUpRight className="w-3.5 h-3.5" />
-                        )}
-                      </button>
                     </div>
                   )}
                 </div>
