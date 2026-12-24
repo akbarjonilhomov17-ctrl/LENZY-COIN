@@ -342,7 +342,7 @@ export const TasksView: React.FC<TasksViewProps> = ({
           </div>
         </div>
 
-        <form onSubmit={handleRedeemPromo} className="flex items-center gap-2">
+        <form onSubmit={handleRedeemPromo} className="flex items-center gap-2 w-full min-w-0">
           <input
             id="promo-code-input"
             type="text"
@@ -353,13 +353,13 @@ export const TasksView: React.FC<TasksViewProps> = ({
             autoComplete="off"
             autoCapitalize="characters"
             spellCheck={false}
-            className="flex-1 bg-black/55 border border-white/15 focus:border-amber-400/60 rounded-xl px-3 py-2 text-xs font-bold text-amber-300 placeholder:text-stone-500 outline-none uppercase tracking-wider"
+            className="min-w-0 flex-1 w-full bg-black/55 border border-white/15 focus:border-amber-400/60 rounded-xl px-3 py-2 text-xs font-bold text-amber-300 placeholder:text-stone-500 outline-none uppercase tracking-wider"
           />
           <button
             id="promo-code-submit-btn"
             type="submit"
             disabled={promoSubmitting || !promoCodeInput.trim()}
-            className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-amber-500 to-yellow-400 hover:from-amber-400 hover:to-yellow-300 disabled:opacity-50 text-slate-950 text-xs font-extrabold shrink-0 active:scale-95 transition-all flex items-center gap-1.5"
+            className="px-3 py-2 rounded-xl bg-gradient-to-r from-amber-500 to-yellow-400 hover:from-amber-400 hover:to-yellow-300 disabled:opacity-50 text-slate-950 text-xs font-extrabold shrink-0 whitespace-nowrap active:scale-95 transition-all flex items-center gap-1.5"
           >
             {promoSubmitting ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
