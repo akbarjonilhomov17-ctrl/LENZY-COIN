@@ -145,17 +145,31 @@ export default function App() {
     const unsubscribe = subscribeToUserReferrals(
       gameState.userId,
       ({ referralCount, friendsCount, coins, totalEarnedCoins }) => {
+        const current = latestStateRef.current;
+        if (current && referralCount > current.referralCount) {
+          if (syncTimeoutRef.current) {
+            clearTimeout(syncTimeoutRef.current);
+            syncTimeoutRef.current = null;
+          }
+        }
         setGameState((prev) => {
           if (referralCount > prev.referralCount) {
             const added = referralCount - prev.referralCount;
             const bonus = added * 10000;
-            return {
+            const nextState: UserGameState = {
               ...prev,
               referralCount,
               friendsCount: Math.max(prev.friendsCount, friendsCount, referralCount),
               coins: Math.max(prev.coins + bonus, coins),
               totalEarnedCoins: Math.max(prev.totalEarnedCoins + bonus, totalEarnedCoins),
             };
+            latestStateRef.current = nextState;
+            try {
+              localStorage.setItem('lenzy_user_game_state', JSON.stringify(nextState));
+            } catch {
+              // Ignore storage errors
+            }
+            return nextState;
           }
           if (friendsCount !== prev.friendsCount || referralCount !== prev.referralCount) {
             return {

@@ -186,7 +186,7 @@ function subCheckMarkup(userId, chOk, grOk) {
     },
   ]);
   buttons.push([
-    { text: "🎮 O'yinga kirish", web_app: { url: buildGameUrl(`tg_${userId}`) } },
+    { text: "🎮 O'yinga kirish", web_app: { url: GAME_URL } },
   ]);
   return { inline_keyboard: buttons };
 }
@@ -234,7 +234,7 @@ async function handleMessage(msg) {
     if (msg.chat.type === 'private') {
       await sendHtml(chatId, `🪙 <b>Lenzy Coin</b> o'yiniga xush kelibsiz!\nPastdagi tugmalardan foydalaning:`, {
         inline_keyboard: [
-          [{ text: "🎮 O'yinni boshlash (Play)", web_app: { url: buildGameUrl(`tg_${userId}`) } }],
+          [{ text: "🎮 O'yinni boshlash (Play)", web_app: { url: GAME_URL } }],
           [{ text: "📤 Do'stlarga yuborish", url: shareUrl }],
         ],
       });
@@ -301,7 +301,7 @@ async function handleMessage(msg) {
         `👑 <b>Adminlar:</b> @lenzy_dev | @Real_lenzy`,
       {
         inline_keyboard: [
-          [{ text: "🎮 O'yinni boshlash (Play) 🚀", web_app: { url: buildGameUrl(`tg_${userId}`) } }],
+          [{ text: "🎮 O'yinni boshlash (Play) 🚀", web_app: { url: GAME_URL } }],
           [{ text: "📤 Do'stlarga yuborish (+10,000)", url: shareUrl }],
           [
             { text: '📢 Kanal', url: `https://t.me/${CHANNEL_USERNAME.replace(/^@/, '')}` },
@@ -316,7 +316,7 @@ async function handleMessage(msg) {
   if (command === 'play') {
     await sendHtml(chatId, `🎮 <b>Lenzy Coin O'yini</b>\nQuyidagi tugmani bosib boshlang 👇`, {
       inline_keyboard: [
-        [{ text: "🚀 O'yinni boshlash (Play)", web_app: { url: buildGameUrl(`tg_${userId}`) } }],
+        [{ text: "🚀 O'yinni boshlash (Play)", web_app: { url: GAME_URL } }],
       ],
     });
     return;
@@ -331,7 +331,7 @@ async function handleMessage(msg) {
       {
         inline_keyboard: [
           [{ text: "📤 Do'stlarga yuborish", url: shareUrl }],
-          [{ text: "🎮 O'yinga kirish", web_app: { url: buildGameUrl(`tg_${userId}`) } }],
+          [{ text: "🎮 O'yinga kirish", web_app: { url: GAME_URL } }],
         ],
       }
     );
@@ -357,7 +357,7 @@ async function handleMessage(msg) {
         `• 👥 Do'st taklifi: <b>+10,000 tanga</b> + 10% komissiya`,
       {
         inline_keyboard: [
-          [{ text: "🎁 Bonuslarni olish", web_app: { url: buildGameUrl(`tg_${userId}`) } }],
+          [{ text: "🎁 Bonuslarni olish", web_app: { url: GAME_URL } }],
           [{ text: '✅ Obunani tekshirish', callback_data: 'check_subs' }],
         ],
       }
@@ -421,7 +421,7 @@ async function handleMessage(msg) {
         `• 👑 Adminlar: @lenzy_dev, @Real_lenzy`,
       {
         inline_keyboard: [
-          [{ text: "🎮 O'yin ichidagi Admin Panel", web_app: { url: buildGameUrl(`tg_${userId}`) } }],
+          [{ text: "🎮 O'yin ichidagi Admin Panel", web_app: { url: GAME_URL } }],
         ],
       }
     );
@@ -444,7 +444,7 @@ async function handleMessage(msg) {
         `👑 <b>Adminlar:</b> @lenzy_dev | @Real_lenzy`,
       {
         inline_keyboard: [
-          [{ text: "🎮 O'yinni boshlash", web_app: { url: buildGameUrl(`tg_${userId}`) } }],
+          [{ text: "🎮 O'yinni boshlash", web_app: { url: GAME_URL } }],
           [{ text: "📤 Do'stlarga yuborish", url: shareUrl }],
         ],
       }

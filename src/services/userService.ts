@@ -18,9 +18,12 @@ import { db } from '../lib/firebase';
 import { UserGameState, TelegramUser, LeaderboardUser, FriendItem, LeaderboardCategory } from '../types';
 
 const USER_ID_KEY = 'lenzy_user_unique_id';
-const REF_CLAIMED_KEY = 'lenzy_ref_claimed';
+const LEGACY_REF_CLAIMED_KEY = 'lenzy_ref_claimed';
+const getRefClaimedKey = (uid: string) => `lenzy_ref_claimed_${uid}`;
 const SEASON_RESET_ID = 'season_reset_2026_12_23_v2';
 const SEASON_RESET_KEY = 'lenzy_season_reset_id';
+const API_BASE = ((import.meta as unknown as { env?: Record<string, string | undefined> }).env?.VITE_API_BASE_URL || '').replace(/\/+$/, '');
+const apiUrl = (path: string) => `${API_BASE}${path}`;
 
 enum OperationType {
   CREATE = 'create',
@@ -138,51 +141,69 @@ export function getTelegramData(): { user?: TelegramUser; startParam?: string } 
       }
     }
 
-    // 2. Check URL Hash (used by Telegram Web and Desktop: #tgWebAppData=...)
-    if (!user && window.location.hash) {
+    // 2. Check URL Hash (used by Telegram Web and Desktop: #tgWebAppData=... / #tgWebAppStartParam=...)
+    if (window.location.hash) {
       try {
         const hash = window.location.hash.substring(1);
         const hashParams = new URLSearchParams(hash);
         const tgData = hashParams.get('tgWebAppData');
         if (tgData) {
           const subParams = new URLSearchParams(tgData);
-          const userStr = subParams.get('user');
-          if (userStr) {
-            user = JSON.parse(decodeURIComponent(userStr));
+          if (!user) {
+            const userStr = subParams.get('user');
+            if (userStr) {
+              user = JSON.parse(decodeURIComponent(userStr));
+            }
           }
           if (!startParam) {
             startParam = subParams.get('start_param') || undefined;
           }
-        } else {
+        } else if (!user) {
           const userStr = hashParams.get('user');
           if (userStr) {
             user = JSON.parse(decodeURIComponent(userStr));
           }
+        }
+        if (!startParam) {
+          startParam =
+            hashParams.get('tgWebAppStartParam') ||
+            hashParams.get('start_param') ||
+            hashParams.get('startapp') ||
+            undefined;
         }
       } catch (err) {
         console.warn('Error parsing URL hash for Telegram user:', err);
       }
     }
 
-    // 3. Check URL Search Query (e.g. ?tgWebAppData=... or ?user=...)
-    if (!user && window.location.search) {
+    // 3. Check URL Search Query (e.g. ?tgWebAppData=... or ?user=... or ?tgWebAppStartParam=...)
+    if (window.location.search) {
       try {
         const searchParams = new URLSearchParams(window.location.search);
         const tgData = searchParams.get('tgWebAppData');
         if (tgData) {
           const subParams = new URLSearchParams(tgData);
-          const userStr = subParams.get('user');
-          if (userStr) {
-            user = JSON.parse(decodeURIComponent(userStr));
+          if (!user) {
+            const userStr = subParams.get('user');
+            if (userStr) {
+              user = JSON.parse(decodeURIComponent(userStr));
+            }
           }
           if (!startParam) {
             startParam = subParams.get('start_param') || undefined;
           }
-        } else {
+        } else if (!user) {
           const userStr = searchParams.get('user');
           if (userStr) {
             user = JSON.parse(decodeURIComponent(userStr));
           }
+        }
+        if (!startParam) {
+          startParam =
+            searchParams.get('tgWebAppStartParam') ||
+            searchParams.get('start_param') ||
+            searchParams.get('startapp') ||
+            undefined;
         }
       } catch (err) {
         console.warn('Error parsing URL search for Telegram user:', err);
@@ -230,59 +251,80 @@ export function hasRealTelegramUser(): boolean {
   return Boolean(cached && /^\d{4,20}$/.test(cached));
 }
 
+function normalizeRefCode(raw: string | null | undefined, currentUserId?: string): string | null {
+  if (!raw) return null;
+  const clean = String(raw).replace(/^ref_/i, '').trim();
+  if (!clean || !/^[a-zA-Z0-9_@-]{2,64}$/.test(clean)) return null;
+  if (currentUserId) {
+    const cleanCurrent = currentUserId.trim();
+    const numericCurrent = cleanCurrent.replace(/^tg_/i, '');
+    if (
+      clean === cleanCurrent ||
+      clean === `tg_${numericCurrent}` ||
+      (numericCurrent && clean === numericCurrent)
+    ) {
+      return null;
+    }
+  }
+  return clean;
+}
+
 /**
  * Extracts referral code from all possible sources:
- * - Telegram start_param (e.g. ref_12345 or tg_12345)
- * - URL query parameters (?ref=..., ?startapp=..., ?tgWebAppStartParam=..., ?start=...)
- * - URL hash parameters
+ * - Telegram start_param (e.g. ref_tg_12345 or ref_12345)
+ * - URL query parameters (?ref=..., ?startapp=..., ?tgWebAppStartParam=..., ?start=..., ?invite=...)
+ * - URL hash parameters (including nested tgWebAppData)
  * - Cached pending referral in localStorage
  */
-export function getReferralCode(): string | null {
+export function getReferralCode(currentUserId?: string): string | null {
   try {
     // 1. Direct Telegram WebApp start_param
     const { startParam } = getTelegramData();
-    if (startParam) {
-      const clean = startParam.startsWith('ref_') ? startParam.replace('ref_', '') : startParam;
-      if (clean) {
-        localStorage.setItem('lenzy_pending_ref', clean);
-        return clean;
-      }
+    const cleanStart = normalizeRefCode(startParam, currentUserId);
+    if (cleanStart) {
+      localStorage.setItem('lenzy_pending_ref', cleanStart);
+      return cleanStart;
     }
 
     if (typeof window !== 'undefined') {
       // 2. URL Search params
       const urlParams = new URLSearchParams(window.location.search);
-      const queryRef = urlParams.get('ref') || 
-                       urlParams.get('startapp') || 
-                       urlParams.get('tgWebAppStartParam') || 
-                       urlParams.get('start') ||
-                       urlParams.get('invite');
-      if (queryRef) {
-        const clean = queryRef.startsWith('ref_') ? queryRef.replace('ref_', '') : queryRef;
-        if (clean) {
-          localStorage.setItem('lenzy_pending_ref', clean);
-          return clean;
-        }
+      const queryRef =
+        urlParams.get('ref') ||
+        urlParams.get('startapp') ||
+        urlParams.get('tgWebAppStartParam') ||
+        urlParams.get('start') ||
+        urlParams.get('invite');
+      const cleanQuery = normalizeRefCode(queryRef, currentUserId);
+      if (cleanQuery) {
+        localStorage.setItem('lenzy_pending_ref', cleanQuery);
+        return cleanQuery;
       }
 
       // 3. URL Hash params
       if (window.location.hash) {
         const hash = window.location.hash.substring(1);
         const hashParams = new URLSearchParams(hash);
-        const hashRef = hashParams.get('ref') || hashParams.get('start_param') || hashParams.get('startapp');
-        if (hashRef) {
-          const clean = hashRef.startsWith('ref_') ? hashRef.replace('ref_', '') : hashRef;
-          if (clean) {
-            localStorage.setItem('lenzy_pending_ref', clean);
-            return clean;
-          }
+        const hashRef =
+          hashParams.get('ref') ||
+          hashParams.get('start_param') ||
+          hashParams.get('startapp') ||
+          hashParams.get('tgWebAppStartParam');
+        const cleanHash = normalizeRefCode(hashRef, currentUserId);
+        if (cleanHash) {
+          localStorage.setItem('lenzy_pending_ref', cleanHash);
+          return cleanHash;
         }
       }
     }
 
     // 4. Stored pending referral
-    const storedRef = localStorage.getItem('lenzy_pending_ref');
+    const storedRef = normalizeRefCode(localStorage.getItem('lenzy_pending_ref'), currentUserId);
     if (storedRef) return storedRef;
+    // Clear invalid/self pending ref if present
+    if (currentUserId && localStorage.getItem('lenzy_pending_ref')) {
+      localStorage.removeItem('lenzy_pending_ref');
+    }
   } catch (e) {
     console.warn('Error extracting referral code:', e);
   }
@@ -295,7 +337,7 @@ export function getReferralCode(): string | null {
  */
 export async function resolveReferrer(rawCode: string): Promise<{ docId: string; data: Record<string, any> } | null> {
   if (!rawCode) return null;
-  const clean = rawCode.replace(/^ref_/, '').trim();
+  const clean = rawCode.replace(/^ref_/i, '').trim();
   if (!clean) return null;
 
   try {
@@ -316,18 +358,25 @@ export async function resolveReferrer(rawCode: string): Promise<{ docId: string;
     }
 
     // 3. Query by telegramId field
-    const qTg = query(collection(db, 'users'), where('telegramId', '==', clean), limit(1));
-    const snapTg = await getDocs(qTg);
-    if (!snapTg.empty) {
-      return { docId: snapTg.docs[0].id, data: snapTg.docs[0].data() };
+    const numericId = clean.replace(/^tg_/i, '');
+    if (numericId) {
+      const qTg = query(collection(db, 'users'), where('telegramId', '==', numericId), limit(1));
+      const snapTg = await getDocs(qTg);
+      if (!snapTg.empty) {
+        return { docId: snapTg.docs[0].id, data: snapTg.docs[0].data() };
+      }
     }
 
-    // 4. Query by username field
-    const cleanUser = clean.replace(/^@/, '').toLowerCase();
-    const qUser = query(collection(db, 'users'), where('username', '==', cleanUser), limit(1));
-    const snapUser = await getDocs(qUser);
-    if (!snapUser.empty) {
-      return { docId: snapUser.docs[0].id, data: snapUser.docs[0].data() };
+    // 4. Query by username field (exact case and lowercase)
+    const rawUser = clean.replace(/^@/, '').trim();
+    const lowerUser = rawUser.toLowerCase();
+    for (const candidate of rawUser && rawUser !== lowerUser ? [rawUser, lowerUser] : [lowerUser]) {
+      if (!candidate) continue;
+      const qUser = query(collection(db, 'users'), where('username', '==', candidate), limit(1));
+      const snapUser = await getDocs(qUser);
+      if (!snapUser.empty) {
+        return { docId: snapUser.docs[0].id, data: snapUser.docs[0].data() };
+      }
     }
   } catch (err) {
     console.warn('Error resolving referrer in Firestore:', err);
@@ -425,7 +474,7 @@ export async function initializeUserOnline(): Promise<{ state: UserGameState; of
         localStorage.removeItem('lenzy_coin_tasks_v1');
         localStorage.removeItem('lenzy_coin_friends_v1');
         localStorage.removeItem('lenzy_pending_ref');
-        localStorage.removeItem(REF_CLAIMED_KEY);
+        localStorage.removeItem(LEGACY_REF_CLAIMED_KEY);
         localStorage.setItem(SEASON_RESET_KEY, SEASON_RESET_ID);
       }
     } catch {
@@ -435,9 +484,11 @@ export async function initializeUserOnline(): Promise<{ state: UserGameState; of
 
   const { user: tgUser } = getTelegramData();
   const userId = getOrCreateUserId(tgUser);
-  const alreadyClaimedLocally =
-    typeof window !== 'undefined' && localStorage.getItem(REF_CLAIMED_KEY) === '1';
-  const refCode = alreadyClaimedLocally ? null : getReferralCode();
+  const userRefClaimedKey = getRefClaimedKey(userId);
+  const alreadyClaimedForUser =
+    typeof window !== 'undefined' && localStorage.getItem(userRefClaimedKey) === '1';
+  // Always read URL/start_param so a brand-new user on a shared device never loses their ref
+  const refCode = alreadyClaimedForUser ? null : getReferralCode(userId);
 
   const userDocRef = doc(db, 'users', userId);
 
@@ -470,7 +521,7 @@ export async function initializeUserOnline(): Promise<{ state: UserGameState; of
       if (typeof window !== 'undefined') {
         try {
           localStorage.removeItem('lenzy_pending_ref');
-          localStorage.setItem(REF_CLAIMED_KEY, '1');
+          localStorage.setItem(userRefClaimedKey, '1');
         } catch {
           // Ignore storage errors
         }
@@ -529,8 +580,8 @@ export async function initializeUserOnline(): Promise<{ state: UserGameState; of
 
       loadedState.lastActiveTimestamp = now;
 
-      // Update active timestamp and latest Telegram profile
-      await updateDoc(userDocRef, {
+      // Update active timestamp and latest Telegram profile without overwriting server-side coin increments
+      const profileUpdate: Record<string, any> = {
         lastActiveTimestamp: now,
         firstName: loadedState.firstName || 'Player',
         lastName: loadedState.lastName || '',
@@ -538,13 +589,16 @@ export async function initializeUserOnline(): Promise<{ state: UserGameState; of
         photoUrl: loadedState.photoUrl || null,
         avatarBg: loadedState.avatarBg,
         telegramId: loadedState.telegramId,
-        coins: loadedState.coins,
-        totalEarnedCoins: loadedState.totalEarnedCoins,
         energy: loadedState.energy,
         fullEnergyRemaining: loadedState.fullEnergyRemaining,
         turboTapRemaining: loadedState.turboTapRemaining,
         isOnline: true,
-      });
+      };
+      if (offlineCoins > 0) {
+        profileUpdate.coins = increment(offlineCoins);
+        profileUpdate.totalEarnedCoins = increment(offlineCoins);
+      }
+      await updateDoc(userDocRef, profileUpdate);
 
     } else {
       // New user registration in Firestore with atomic referral crediting!
@@ -563,66 +617,112 @@ export async function initializeUserOnline(): Promise<{ state: UserGameState; of
       let awardedReferral = false;
       let inviterTelegramId: string | null = null;
 
-      await runTransaction(db, async (tx) => {
-        const existingUserSnap = await tx.get(userDocRef);
-        if (existingUserSnap.exists()) {
-          // Another tab/load already created this user — do not double-credit referrer
-          const existing = existingUserSnap.data();
-          loadedState = {
+      let txSucceeded = false;
+      let serverConfirmed = false;
+
+      try {
+        await runTransaction(db, async (tx) => {
+          const existingUserSnap = await tx.get(userDocRef);
+          if (existingUserSnap.exists()) {
+            // Another tab/load (or bot /start) already created this user — do not double-credit referrer
+            const existing = existingUserSnap.data();
+            loadedState = {
+              ...loadedState,
+              ...existing,
+              userId,
+            };
+            return;
+          }
+
+          let welcomeBonus = 0;
+          let referredByVal: string | null = null;
+
+          if (candidateReferrer) {
+            const referrerDocRef = doc(db, 'users', candidateReferrer.docId);
+            const referrerSnap = await tx.get(referrerDocRef);
+            if (referrerSnap.exists() && referrerSnap.id !== userId) {
+              const refData = referrerSnap.data();
+              referredByVal = referrerSnap.id;
+              welcomeBonus = 10000;
+              awardedReferral = true;
+              inviterTelegramId = refData.telegramId
+                ? String(refData.telegramId)
+                : (referrerSnap.id.startsWith('tg_') ? referrerSnap.id.replace(/^tg_/, '') : null);
+
+              tx.update(referrerDocRef, {
+                referralCount: increment(1),
+                friendsCount: increment(1),
+                coins: increment(10000),
+                totalEarnedCoins: increment(10000),
+              });
+            }
+          }
+
+          loadedState.coins += welcomeBonus;
+          loadedState.totalEarnedCoins += welcomeBonus;
+          loadedState.referredBy = referredByVal;
+
+          const firestoreData = sanitizeForFirestore({
             ...loadedState,
-            ...existing,
-            userId,
-          };
-          return;
-        }
+            photoUrl: loadedState.photoUrl || null,
+            createdAt: Date.now(),
+            lastActiveTimestamp: Date.now(),
+            isOnline: true,
+          });
 
-        let welcomeBonus = 0;
-        let referredByVal: string | null = null;
-
-        if (candidateReferrer) {
-          const referrerDocRef = doc(db, 'users', candidateReferrer.docId);
-          const referrerSnap = await tx.get(referrerDocRef);
-          if (referrerSnap.exists() && referrerSnap.id !== userId) {
-            const refData = referrerSnap.data();
-            referredByVal = referrerSnap.id;
-            welcomeBonus = 10000;
-            awardedReferral = true;
-            inviterTelegramId = refData.telegramId
-              ? String(refData.telegramId)
-              : (referrerSnap.id.startsWith('tg_') ? referrerSnap.id.replace(/^tg_/, '') : null);
-
-            tx.update(referrerDocRef, {
-              referralCount: increment(1),
-              friendsCount: increment(1),
-              coins: increment(10000),
-              totalEarnedCoins: increment(10000),
+          tx.set(userDocRef, firestoreData);
+        });
+        txSucceeded = true;
+        serverConfirmed = true;
+      } catch (txErr) {
+        console.warn('Client referral transaction failed, trying server fallback:', txErr);
+        // Server-side atomic fallback guarantees referral works even if mobile WebView blocks runTransaction
+        if (refCode && refCode !== userId) {
+          try {
+            const creditRes = await fetch(apiUrl('/api/referral/credit'), {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                userId,
+                telegramId: loadedState.telegramId,
+                username: loadedState.username,
+                firstName: loadedState.firstName,
+                lastName: loadedState.lastName,
+                photoUrl: loadedState.photoUrl || null,
+                refCode,
+              }),
             });
+            const creditData = await creditRes.json().catch(() => null);
+            if (creditRes.ok && creditData?.status === 'credited') {
+              loadedState.coins += Number(creditData.welcomeBonus) || 10000;
+              loadedState.totalEarnedCoins += Number(creditData.welcomeBonus) || 10000;
+              loadedState.referredBy = creditData.referredBy || null;
+              serverConfirmed = true;
+              // Server already sent Telegram notification if BOT_TOKEN is configured
+            } else if (creditData?.alreadyExists || creditData?.status === 'already_exists') {
+              serverConfirmed = true;
+              try {
+                const freshSnap = await getDoc(userDocRef);
+                if (freshSnap.exists()) {
+                  loadedState = { ...loadedState, ...freshSnap.data(), userId };
+                }
+              } catch {
+                // Keep loadedState
+              }
+            }
+          } catch (fallbackErr) {
+            console.warn('Server referral credit fallback error:', fallbackErr);
           }
         }
-
-        loadedState.coins += welcomeBonus;
-        loadedState.totalEarnedCoins += welcomeBonus;
-        loadedState.referredBy = referredByVal;
-
-        const firestoreData = sanitizeForFirestore({
-          ...loadedState,
-          photoUrl: loadedState.photoUrl || null,
-          createdAt: Date.now(),
-          lastActiveTimestamp: Date.now(),
-          isOnline: true,
-        });
-
-        tx.set(userDocRef, firestoreData);
-      });
-
-      if (awardedReferral) {
-        if (typeof window !== 'undefined') {
-          localStorage.removeItem('lenzy_pending_ref');
-          localStorage.setItem(REF_CLAIMED_KEY, '1');
+        if (!serverConfirmed) {
+          throw txErr;
         }
+      }
+
+      if (txSucceeded && awardedReferral) {
         // Fire-and-forget Telegram notification to the inviter
         if (inviterTelegramId && /^\d{4,20}$/.test(inviterTelegramId)) {
-          fetch('/api/referral/notify', {
+          fetch(apiUrl('/api/referral/notify'), {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -632,10 +732,12 @@ export async function initializeUserOnline(): Promise<{ state: UserGameState; of
             }),
           }).catch(() => {});
         }
-      } else if (typeof window !== 'undefined') {
-        // Mark user as initialized so future visits cannot retroactively claim referrals
+      }
+
+      if (serverConfirmed && typeof window !== 'undefined') {
+        // Mark THIS user as initialized only after Firestore confirms creation
         localStorage.removeItem('lenzy_pending_ref');
-        localStorage.setItem(REF_CLAIMED_KEY, '1');
+        localStorage.setItem(userRefClaimedKey, '1');
       }
     }
   } catch (error) {
@@ -956,7 +1058,7 @@ export async function fetchBotInfo(): Promise<{
   admins: string[];
 }> {
   try {
-    const res = await fetch('/api/bot-info');
+    const res = await fetch(apiUrl('/api/bot-info'));
     if (res.ok) {
       const data = await res.json();
       if (data && typeof data.username === 'string' && data.username.trim()) {
@@ -1135,7 +1237,7 @@ export async function adminResetAllUsersStats(): Promise<number> {
       localStorage.removeItem('lenzy_coin_game_state_v1');
       localStorage.removeItem('lenzy_coin_tasks_v1');
       localStorage.removeItem('lenzy_pending_ref');
-      localStorage.removeItem(REF_CLAIMED_KEY);
+      localStorage.removeItem(LEGACY_REF_CLAIMED_KEY);
     } catch {}
 
     return count;
@@ -1144,9 +1246,6 @@ export async function adminResetAllUsersStats(): Promise<number> {
     throw error;
   }
 }
-
-const API_BASE = ((import.meta as unknown as { env?: Record<string, string | undefined> }).env?.VITE_API_BASE_URL || '').replace(/\/+$/, '');
-const apiUrl = (path: string) => `${API_BASE}${path}`;
 
 /**
  * Checks whether a user is a member of a Telegram channel/chat.
